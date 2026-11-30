@@ -43,10 +43,11 @@ COLUMNS = [("L2", None, False), ("MSE", "mse", False), ("MAE", "mae", False),
 
 
 def score_run(run_dir: str, group: str, device: str, tag: str,
-              group_export: bool = False, effect: float | None = None) -> dict[str, float]:
+              group_export: bool = False, effect: float | None = None,
+              cells: int | None = 128) -> dict[str, float]:
     block = group if group_export else None
-    soft = os.path.join(celleval_dir("soft", None, True, 128, None, block, effect), tag)
-    sample = os.path.join(celleval_dir("sample", None, True, 128, None, block, effect), tag)
+    soft = os.path.join(celleval_dir("soft", None, True, cells, None, block, effect), tag)
+    sample = os.path.join(celleval_dir("sample", None, True, cells, None, block, effect), tag)
     soft_values = celleval_means(run_dir, "soft", group, None, True, soft) or {}
     sample_values = celleval_means(run_dir, "sample", group, None, True, sample) or {}
     row = {"L2": compute_l2(run_dir, device, 0, "soft", 1000, group, None, "beta", True,
@@ -69,6 +70,9 @@ def main() -> None:
     parser.add_argument("--results-tag", default="ce0542")
     parser.add_argument("--group-export", action="store_true",
                         help="read the per-block export (run_celleval.py --group); Table 2")
+    parser.add_argument("--pred-cells", type=int, default=128,
+                        help="read the export with this many predicted cells per condition; 0 "
+                             "= the condition's real count (val_queue.py --pred-cells 0)")
     parser.add_argument("--per-run", action="store_true",
                         help="also print each run's row under its arm (seeds pair across arms)")
     args = parser.parse_args()
@@ -89,7 +93,7 @@ def main() -> None:
         rows = []
         for run in runs:
             row = score_run(run, args.group, args.device, args.results_tag,
-                            args.group_export, effect)
+                            args.group_export, effect, args.pred_cells or None)
             missing = [c for c, v in row.items() if not np.isfinite(v)]
             if missing:
                 hint = ("  (scored with --profile minimal? rescore it with --score-only "

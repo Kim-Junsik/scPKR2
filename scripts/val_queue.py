@@ -186,12 +186,17 @@ def queue_lines(jobs: list[dict], gpu: int, slot: str, first: bool,
         effect = job.get("effect")
         scaled = f" --effect-scale {effect:g}" if effect else ""
         suffix = f"_e{effect:g}".replace(".", "p") if effect else ""
+        # 128 cells is scDFM's test(); 0 leaves the flag out, so run_celleval.py predicts as
+        # many cells as the condition really has (scDFM's own np_pass, SCDFM_PRED_CELLS=0).
+        cells = job.get("pred_cells", 128)
+        predict = f"--pred-cells {cells} " if cells else ""
+        suffix += "" if cells == 128 else ("_np" if not cells else f"_n{cells}")
         for block in job["blocks"]:
             for gate in ("soft", "sample"):
                 marker = f"{run}/.val_scored_{block}_{gate}{suffix}"
                 lines += [f'if [ ! -f "{marker}" ]; then',
                           f'  CUDA_VISIBLE_DEVICES={gpu} python scripts/run_celleval.py {run} '
-                          f'--gate {gate} --bound-mean --infer-top-gene 1000 --pred-cells 128 '
+                          f'--gate {gate} --bound-mean --infer-top-gene 1000 {predict}'
                           f'--results-tag ce0542 --profile full --celleval-python "$CELLEVAL_PY" '
                           f'--threads "$THREADS" --group {block}{scaled}',
                           f'  touch "{marker}"',
@@ -223,13 +228,15 @@ def compare_lines(name: str, jobs: list[dict]) -> list[str]:
             [(arm, f":{effect:g}") for arm in arms] if effect else [])
         globs = " ".join(f"{arm}{scale}='results/runs/{name}_{arm}_{family}_s*'"
                          for arm, scale in labels)
+        cells = jobs[0].get("pred_cells", 128)
+        counted = "" if cells == 128 else f" --pred-cells {cells}"
         for block in blocks:
             # Every queue scores with --group <block>, so a single or double block is always
             # in its own export folder (t1v included), and the table must read that one.
             export = " --group-export" if block in ("single", "double") else ""
             lines += [f'echo "=== {family} {block} ==="',
                       f"python scripts/arm_table.py --group {block}{export} --device cuda "
-                      f"--per-run {globs}", ""]
+                      f"--per-run{counted} {globs}", ""]
     return lines
 
 
@@ -273,6 +280,10 @@ def main() -> None:
     parser.add_argument("--out", default=None,
                         help="the folder under results/val/ for the queues and compare.sh "
                              "(default: --name)")
+    parser.add_argument("--pred-cells", type=int, default=128,
+                        help="predicted cells per condition when scoring; 0 = the condition's "
+                             "real cell count, for a like-for-like reading against scDFM's "
+                             "np pass. Anything but 128 needs --out")
     parser.add_argument("--slots", type=int, default=2,
                         help="queues per GPU. One run uses a few GB, so several fit in 46 GB; "
                              "cell-eval scoring is CPU-bound, so THREADS x queues should not "
@@ -305,12 +316,15 @@ def main() -> None:
     out = args.out or args.name
     if effects and out == args.name:
         raise SystemExit("--effect-scale needs --out: its queues would replace the training ones")
+    if args.pred_cells != 128 and out == args.name:
+        raise SystemExit("--pred-cells needs --out: its queues would replace the training ones")
     if not NAME.match(out):
         raise SystemExit(f"--out must be letters and digits only, got {out!r}")
 
     jobs = plan(args.name, arms, arms_for, args.tables, args.seeds, queues)
     for job in jobs:
         job["effect"] = effects.get(job["table"])
+        job["pred_cells"] = args.pred_cells
     out_dir = os.path.join("results", "val", out)
     paths = write(args.name, jobs, queues, out_dir)
     print(f"{len(jobs)} runs over {len(queues)} queues -> {out_dir}")

@@ -91,16 +91,17 @@ def pool(paths: list[str]) -> tuple[float, list[float], int]:
             len(conditions))
 
 
-def scdfm_rows(result: str, late: int) -> None:
+def scdfm_rows(result: str, late: int, suffix: str = "") -> None:
     by_fold: dict[str, dict[int, str]] = {}
     for fold in FOLDS:
-        found = glob.glob(os.path.join(result, fold, "*", "iteration_*", "scpkr2_all",
-                                       "results.csv"))
+        found = glob.glob(os.path.join(result, fold + suffix, "**", "iteration_*",
+                                       "scpkr2_all", "results.csv"), recursive=True)
         by_fold[fold] = {int(re.search(r"iteration_(\d+)", p).group(1)): p for p in found}
         if not found:
-            raise SystemExit(f"no scored checkpoints under {os.path.join(result, fold)}")
+            raise SystemExit(f"no scored checkpoints under "
+                             f"{os.path.join(result, fold + suffix)}")
     iterations = sorted(set.intersection(*(set(v) for v in by_fold.values())))
-    print(f"\n=== scDFM  ({result}) ===")
+    print(f"\n=== scDFM  ({result}{f', t3v<k>{suffix}' if suffix else ''}) ===")
     print(f"{'iteration':>10} {'n':>3} {'pooled':>8}   " + " ".join(f"{f:>7}" for f in FOLDS))
     values = {}
     for iteration in iterations:
@@ -157,13 +158,17 @@ def main() -> None:
     parser.add_argument("--results-tag", default="ce0542")
     parser.add_argument("--effect-scale", type=float, default=None,
                         help="read our runs' rescored export (run_celleval.py --effect-scale)")
+    parser.add_argument("--pred-cells", type=int, default=128,
+                        help="our export's predicted cells per condition; 0 = the real count")
+    parser.add_argument("--scdfm-suffix", default="",
+                        help="read scDFM's t3v<k><suffix> folders: _np for its N_p pass")
     args = parser.parse_args()
     if not args.scdfm and not args.ours:
         parser.error("give --scdfm and/or --ours")
-    folder = os.path.join(celleval_dir("sample", None, True, 128, None, None,
+    folder = os.path.join(celleval_dir("sample", None, True, args.pred_cells or None, None, None,
                                        args.effect_scale), args.results_tag)
     for result in args.scdfm:
-        scdfm_rows(result, args.late)
+        scdfm_rows(result, args.late, args.scdfm_suffix)
     for prefix in args.ours:
         our_rows(prefix, folder)
 
