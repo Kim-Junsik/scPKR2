@@ -224,6 +224,14 @@ def sweep(groups: list[list[tuple[dict, float]]], theirs: list[dict], prefix: st
         print(f"\n  scDFM (as scored, same families): mse {np.mean([e['mse'] for e in t]):.5f}"
               f"  DS {np.mean([e['DS'] for e in t]):.4f}  l2(128 cells) "
               f"{np.mean([e['l2'] for e in t]):.4f}")
+        # The fair comparison of a factor: the same one on scDFM's own predictions (its
+        # effect from its own control, resized by evaluate() exactly as ours is).
+        print("\n  scDFM resized the same way (one shared factor a, b = 0)")
+        print("  " + f"{'':>6}" + "".join(f"{a:>9.2f}" for a in GRID_A))
+        per_a = [[evaluate(d, np.full(len(d["names"]), a)) for d in theirs] for a in GRID_A]
+        for metric, fmt in (("mse", "{:>9.5f}"), ("DS", "{:>9.4f}"), ("l2", "{:>9.4f}")):
+            print(f"  {metric:>6}" + "".join(fmt.format(np.mean([e[metric] for e in es]))
+                                             for es in per_a))
 
 
 def main() -> None:
