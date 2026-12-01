@@ -70,6 +70,7 @@ import torch
 
 from ..eval.scdfm_metrics import median_sigmas, mmd2_unbiased_multi_sigma
 from .coupling import sample_pairs
+from .virtual import VirtualSets
 
 
 def trainable_conditions(data, stats, train_conditions: list[str],
@@ -254,6 +255,11 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
         log(f"  shrink: weight {shrink_weight:g} over {len(shrink_members)} perturbations "
             f"({once} in one training condition only)")
 
+    virtual_weight = float(train_cfg.get("virtual_weight", 0.0))
+    virtual = None
+    if virtual_weight > 0:
+        virtual = VirtualSets(data, stats, conditions, config, device, log)
+
     optimiser = torch.optim.AdamW(model.parameters(), lr=float(train_cfg["lr"]),
                                   weight_decay=float(train_cfg["weight_decay"]))
     # The average of the weights along the trajectory, not of their gradients. None
@@ -282,7 +288,8 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
         if train_cfg["max_steps_per_epoch"]:
             order = order[:int(train_cfg["max_steps_per_epoch"])]
         totals = {k: [] for k in ("loss", "fm", "endpoint", "gene", "head", "mmd",
-                                  "residual", "pearson", "discrim", "shrink")}
+                                  "residual", "pearson", "discrim", "shrink",
+                                  "virtual")}
         # Once per epoch: the average moves slowly, and it is held fixed (detached) anyway.
         centre = (model.modulation.mean_generator(shrink_members)
                   if shrink_weight > 0 else None)
@@ -386,6 +393,16 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
             loss = loss + head_loss
             totals["head"].append(float(head_loss))
 
+            if virtual is not None:
+                # The same control cells, a set nobody measured, the ridge's answer for it.
+                # On gene_endpoint_weight's scale, so 1 charges an unseen set what a
+                # training condition's mean is charged.
+                members, composed = virtual.draw()
+                unseen = model(x_source, members)["mean"].mean(dim=0)
+                unseen = (unseen - composed).square().sum()
+                loss = loss + virtual_weight * gene_weight * unseen
+                totals["virtual"].append(float(unseen))
+
             if residual_weight > 0:
                 penalty = model.modulation.residual_penalty(perturbations)
                 loss = loss + residual_weight * penalty
@@ -435,7 +452,7 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
         if (epoch + 1) % max(1, int(train_cfg["epochs"]) // 40) == 0 or epoch == 0:
             extra = "".join(f"  {k} {parts[k]:.5f}" for k in
                             ("fm", "endpoint", "gene", "head", "mmd", "residual",
-                             "pearson", "discrim", "shrink")
+                             "pearson", "discrim", "shrink", "virtual")
                             if k in parts)
             log(f"  epoch {epoch + 1:4d}/{train_cfg['epochs']}  "
                 f"loss {parts.get('loss', float('nan')):.5f}{extra}  "

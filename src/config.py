@@ -627,6 +627,12 @@ DEFAULTS: dict[str, Any] = {
         # flow matching already uses. The gene-space mean terms are unchanged either
         # way: they compare batch means and use no pairing.
         "head_on_pairs": False,
+        # virtual: each step also draws one perturbation set nobody measured - no training
+        # condition and no held-out one - and charges its predicted mean's squared distance
+        # to the ridge composition fitted on the training conditions (train/virtual.py).
+        # It says what an UNSEEN pair should look like, where the data say nothing. In
+        # units of gene_endpoint_weight: 1 weighs an unseen set as a measured one. 0 = off.
+        "virtual_weight": 0.0,
 
         # --- the residual target ---
         # ridge  r_S = m_S - m_ctrl - sum_a w_a, the residual the additive component
