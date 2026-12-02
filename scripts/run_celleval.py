@@ -298,7 +298,7 @@ if __name__ == "__main__":
 def celleval_dir(gate: str | None, variant: str | None,
                  bounded: bool = False, pred_cells: int | None = None,
                  baseline: str | None = None, group: str | None = None,
-                 effect: float | None = None) -> str:
+                 effect: float | None = None, sources: str | None = None) -> str:
     """The export folder for one (gate, variant) reading of a checkpoint.
 
     scripts/paper_table.py imports THIS function rather than rebuilding the name,
@@ -326,6 +326,10 @@ def celleval_dir(gate: str | None, variant: str | None,
     # A reference prediction has no gate, so it does not carry one in its name.
     if baseline:
         name = f"celleval_baseline_{baseline}"
+    # Matched source cells (eval.source_cells) transport other control cells than a random
+    # draw, so it is another export of the same run. "random" is the historical name.
+    if sources == "matched":
+        name = f"{name}_m"
     # Fewer predicted cells is a different export of the same run, not a rerun of it.
     if pred_cells:
         name = f"{name}_n{int(pred_cells)}"
@@ -419,6 +423,11 @@ def main() -> None:
                         help="eval.effect_scale: every predicted mean becomes x + S (mu - x) "
                              "before the gate. Chosen per table on the validation splits "
                              "(scripts/delta_scale.py --sweep). Goes in the folder name")
+    parser.add_argument("--sources", default="random", choices=["random", "matched"],
+                        help="eval.source_cells: which control cells are transported. "
+                             "matched = the same representative cells for every condition, "
+                             "chosen from the control cells alone (src/eval/sources.py). "
+                             "Goes in the folder name")
     parser.add_argument("--shm-dir", default=None,
                         help="where pdex's shared matrix is kept as a file while "
                              "scoring (default: the results folder); 'dev' keeps "
@@ -443,6 +452,9 @@ def main() -> None:
     if args.effect_scale is not None:
         calibration = dict(calibration or {})
         calibration["effect_scale"] = float(args.effect_scale)
+    if args.sources != "random":
+        calibration = dict(calibration or {})
+        calibration["source_cells"] = args.sources
 
     # The gate AND the calibration go in the folder name. Both change the predictions
     # this export holds, so an export made under one must never overwrite an export made
@@ -450,7 +462,7 @@ def main() -> None:
     # being compared against, silently.
     out_dir = os.path.join(args.run_dir, celleval_dir(
         args.gate, args.calibration, args.bound_mean, args.pred_cells, args.baseline,
-        args.group, args.effect_scale))
+        args.group, args.effect_scale, args.sources))
     export_dir = out_dir
     if args.results_tag:
         # Scores from a second cell-eval version go BESIDE the export, not over the

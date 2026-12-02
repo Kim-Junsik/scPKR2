@@ -162,11 +162,13 @@ def main() -> None:
                         help="our export's predicted cells per condition; 0 = the real count")
     parser.add_argument("--scdfm-suffix", default="",
                         help="read scDFM's t3v<k><suffix> folders: _np for its N_p pass")
+    parser.add_argument("--sources", default="random", choices=["random", "matched"],
+                        help="read our matched-source export (run_celleval.py --sources matched)")
     args = parser.parse_args()
     if not args.scdfm and not args.ours:
         parser.error("give --scdfm and/or --ours")
     folder = os.path.join(celleval_dir("sample", None, True, args.pred_cells or None, None, None,
-                                       args.effect_scale), args.results_tag)
+                                       args.effect_scale, args.sources), args.results_tag)
     for result in args.scdfm:
         scdfm_rows(result, args.late, args.scdfm_suffix)
     for prefix in args.ours:

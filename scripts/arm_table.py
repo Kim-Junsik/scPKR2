@@ -42,16 +42,27 @@ COLUMNS = [("L2", None, False), ("MSE", "mse", False), ("MAE", "mae", False),
            ("DS", "discrimination_score_l1", True)]
 
 
+def reading(name: str) -> tuple[float | None, str]:
+    """'V' -> (None, random); 'V:1.25' -> (1.25, random); 'V:m' -> (None, matched);
+    'V:1.25m' -> (1.25, matched). The part after ':' names how the runs are read."""
+    _, _, spec = name.partition(":")
+    sources = "matched" if spec.endswith("m") else "random"
+    number = spec[:-1] if spec.endswith("m") else spec
+    return (float(number) if number else None), sources
+
+
 def score_run(run_dir: str, group: str, device: str, tag: str,
               group_export: bool = False, effect: float | None = None,
-              cells: int | None = 128) -> dict[str, float]:
+              cells: int | None = 128, sources: str = "random") -> dict[str, float]:
     block = group if group_export else None
-    soft = os.path.join(celleval_dir("soft", None, True, cells, None, block, effect), tag)
-    sample = os.path.join(celleval_dir("sample", None, True, cells, None, block, effect), tag)
+    soft = os.path.join(celleval_dir("soft", None, True, cells, None, block, effect,
+                                     sources), tag)
+    sample = os.path.join(celleval_dir("sample", None, True, cells, None, block, effect,
+                                       sources), tag)
     soft_values = celleval_means(run_dir, "soft", group, None, True, soft) or {}
     sample_values = celleval_means(run_dir, "sample", group, None, True, sample) or {}
     row = {"L2": compute_l2(run_dir, device, 0, "soft", 1000, group, None, "beta", True,
-                            effect)}
+                            effect, sources)}
     for name, key, _ in COLUMNS[1:]:
         source = sample_values if name == "DE" else soft_values
         row[name] = float(source[key]) if key in source else float("nan")
@@ -64,7 +75,9 @@ def main() -> None:
     parser.add_argument("arms", nargs="+",
                         help="NAME='glob of run folders', or NAME:S='glob' to read those runs "
                              "under eval.effect_scale S (run_celleval.py --effect-scale S), "
-                             "so a run and its rescaled reading sit side by side")
+                             "so a run and its rescaled reading sit side by side. A trailing "
+                             "m (NAME:m, NAME:1.25m) reads the matched-source export "
+                             "(run_celleval.py --sources matched)")
     parser.add_argument("--group", default="double", choices=["double", "single", "all"])
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--results-tag", default="ce0542")
@@ -80,20 +93,19 @@ def main() -> None:
     arms = []
     for spec in args.arms:
         name, _, pattern = spec.partition("=")
-        label, _, scale = name.partition(":")
-        effect = float(scale) if scale else None
+        effect, sources = reading(name)
         runs = sorted(r for r in glob.glob(pattern.strip("'\""))
                       if os.path.exists(os.path.join(r, "checkpoint.pt")))
         if not runs:
             raise SystemExit(f"{name}: no finished run matches {pattern}")
-        arms.append((name, runs, effect))
+        arms.append((name, runs, effect, sources))
 
     means = {}
-    for name, runs, effect in arms:
+    for name, runs, effect, sources in arms:
         rows = []
         for run in runs:
             row = score_run(run, args.group, args.device, args.results_tag,
-                            args.group_export, effect, args.pred_cells or None)
+                            args.group_export, effect, args.pred_cells or None, sources)
             missing = [c for c, v in row.items() if not np.isfinite(v)]
             if missing:
                 hint = ("  (scored with --profile minimal? rescore it with --score-only "
@@ -114,7 +126,7 @@ def main() -> None:
     print(header + "   better")
     print("-" * (len(header) + 9))
     reference = means[arms[0][0]][0]
-    for name, _, _ in arms:
+    for name, *_ in arms:
         values, count, per_run = means[name]
         print(f"{name:8s} {count:4d} " + cells(values))
         if name != arms[0][0]:

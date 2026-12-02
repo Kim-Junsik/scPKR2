@@ -191,6 +191,10 @@ def queue_lines(jobs: list[dict], gpu: int, slot: str, first: bool,
         cells = job.get("pred_cells", 128)
         predict = f"--pred-cells {cells} " if cells else ""
         suffix += "" if cells == 128 else ("_np" if not cells else f"_n{cells}")
+        # Matched source cells (eval.source_cells): another export of the same run.
+        if job.get("sources", "random") != "random":
+            scaled += f" --sources {job['sources']}"
+            suffix += "_m"
         for block in job["blocks"]:
             for gate in ("soft", "sample"):
                 marker = f"{run}/.val_scored_{block}_{gate}{suffix}"
@@ -223,9 +227,13 @@ def compare_lines(name: str, jobs: list[dict]) -> list[str]:
         # The final model first: arm_table.py takes the first arm as the reference that
         # every other arm's diff row is measured from (the jobs are sorted by arm name).
         arms.sort(key=lambda arm: arm != "base")
-        # Under --effect-scale every arm is shown as trained and rescaled, side by side.
+        # Under --effect-scale and/or --sources matched every arm is shown as trained and
+        # as rescored, side by side (arm_table.py reads NAME:S, NAME:m, NAME:Sm).
+        matched = any(job["family"] == family and job.get("sources", "random") == "matched"
+                      for job in jobs)
+        reading = (f"{effect:g}" if effect else "") + ("m" if matched else "")
         labels = [(arm, "") for arm in arms] + (
-            [(arm, f":{effect:g}") for arm in arms] if effect else [])
+            [(arm, f":{reading}") for arm in arms] if reading else [])
         globs = " ".join(f"{arm}{scale}='results/runs/{name}_{arm}_{family}_s*'"
                          for arm, scale in labels)
         cells = jobs[0].get("pred_cells", 128)
@@ -284,6 +292,10 @@ def main() -> None:
                         help="predicted cells per condition when scoring; 0 = the condition's "
                              "real cell count, for a like-for-like reading against scDFM's "
                              "np pass. Anything but 128 needs --out")
+    parser.add_argument("--sources", default="random", choices=["random", "matched"],
+                        help="eval.source_cells when scoring: matched rescores the runs of "
+                             "--name transporting the same representative control cells for "
+                             "every condition (src/eval/sources.py). Needs --out")
     parser.add_argument("--slots", type=int, default=2,
                         help="queues per GPU. One run uses a few GB, so several fit in 46 GB; "
                              "cell-eval scoring is CPU-bound, so THREADS x queues should not "
@@ -318,6 +330,8 @@ def main() -> None:
         raise SystemExit("--effect-scale needs --out: its queues would replace the training ones")
     if args.pred_cells != 128 and out == args.name:
         raise SystemExit("--pred-cells needs --out: its queues would replace the training ones")
+    if args.sources != "random" and out == args.name:
+        raise SystemExit("--sources needs --out: its queues would replace the training ones")
     if not NAME.match(out):
         raise SystemExit(f"--out must be letters and digits only, got {out!r}")
 
@@ -325,6 +339,7 @@ def main() -> None:
     for job in jobs:
         job["effect"] = effects.get(job["table"])
         job["pred_cells"] = args.pred_cells
+        job["sources"] = args.sources
     out_dir = os.path.join("results", "val", out)
     paths = write(args.name, jobs, queues, out_dir)
     print(f"{len(jobs)} runs over {len(queues)} queues -> {out_dir}")

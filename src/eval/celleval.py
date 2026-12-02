@@ -19,6 +19,7 @@ import anndata as ad
 import pandas as pd
 
 from .predict import predict_cells
+from .sources import Sources
 
 # cell-eval's own vocabulary: the control level is a named perturbation, and the
 # column holding it has a fixed name.
@@ -43,10 +44,10 @@ def build_pair(model, data, fold: dict, config: dict,
                conditions: list | None = None) -> tuple[ad.AnnData, ad.AnnData]:
     """Predicted and real AnnData over the fold's test conditions plus control.
 
-    For every test condition the prediction transports a fresh sample of control
-    cells, matched in count to the real condition so the two sides carry the same
-    sampling noise - an unmatched count would show up as a distribution
-    difference that has nothing to do with the model.
+    For every test condition the prediction transports control cells, matched in count
+    to the real condition (or `pred_cells` of them) - a fresh random sample each time, or
+    under eval.source_cells = "matched" the same representative cells for every condition
+    (src/eval/sources.py).
     """
     # No n_integration_steps: the field is linear in Phi, so the flow map is one
     # matrix exponential and there is no integrator anywhere in this model.
@@ -56,6 +57,7 @@ def build_pair(model, data, fold: dict, config: dict,
         keep = rng.choice(control_cells.shape[0],
                           size=min(max_cells, control_cells.shape[0]), replace=False)
         control_cells = control_cells[keep]
+    sources = Sources(control_cells, config, rng)
 
     pred_blocks, pred_labels = [], []
     real_blocks, real_labels = [], []
@@ -84,8 +86,7 @@ def build_pair(model, data, fold: dict, config: dict,
         # the Additive baseline then reads DE-Spearman 0.6286 here against 0.5564 in
         # the paper.
         n = real.shape[0] if pred_cells is None else int(pred_cells)
-        pick = rng.choice(control_cells.shape[0], size=n,
-                          replace=control_cells.shape[0] < n)
+        pick = sources.pick(n)
         n_real = real.shape[0]
         # `predictor` swaps the model for a reference prediction - the control itself,
         # or the true singles added - written through the SAME export, so a published

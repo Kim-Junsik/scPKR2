@@ -123,12 +123,13 @@ def evaluate(d: dict, scale: np.ndarray | None = None) -> dict:
             **{k: float(np.mean([r[k] for r in rows.values()])) for k in ("mse", "l2", "DS")}}
 
 
-def our_runs(prefix: str, family: str, block: str, tag: str) -> list[tuple[dict, float]]:
+def our_runs(prefix: str, family: str, block: str, tag: str,
+             sources: str = "random") -> list[tuple[dict, float]]:
     """(loaded export, the soft-gate DS mean cell-eval wrote) per seed."""
     runs = sorted(glob.glob(os.path.join(ROOT, "results", "runs", f"{prefix}_{family}_s*")))
     if not runs:
         raise SystemExit(f"no runs results/runs/{prefix}_{family}_s*")
-    folder = celleval_dir("soft", None, True, 128, None, block)
+    folder = celleval_dir("soft", None, True, 128, None, block, None, sources)
     out = []
     for run in runs:
         d = load(os.path.join(run, folder, "pred.h5ad"), os.path.join(run, folder, "real.h5ad"))
@@ -254,6 +255,8 @@ def main() -> None:
     parser.add_argument("--b", nargs="+", type=float, default=None,
                         help=f"the sweep's b values (default {GRID_B}); --b 0 is one "
                              "shared factor, the form eval.effect_scale implements")
+    parser.add_argument("--sources", default="random", choices=["random", "matched"],
+                        help="read our matched-source export (run_celleval.py --sources matched)")
     args = parser.parse_args()
     KEEP_TARGET = args.keep_target
     GRID_A = args.a or GRID_A
@@ -264,7 +267,7 @@ def main() -> None:
         block = args.block or BLOCKS[family][0]
         if block not in BLOCKS[family]:
             parser.error(f"{family} has blocks {BLOCKS[family]}")
-        runs = our_runs(args.ours, family, block, args.results_tag)
+        runs = our_runs(args.ours, family, block, args.results_tag, args.sources)
         groups.append(runs)
         if args.scdfm:
             d, scored, chosen = scdfm_run(args.scdfm, family, block, args.iteration)

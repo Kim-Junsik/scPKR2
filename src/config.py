@@ -131,6 +131,13 @@ DEFAULTS: dict[str, Any] = {
         # size, which costs MSE and, through it, the discrimination score. Training never
         # reads it, so a run is rescored under a new s without retraining.
         "effect_scale": 1.0,
+        # Which control cells a prediction transports (src/eval/sources.py). "random" is a
+        # fresh uniform draw per condition, scDFM's test() protocol. "matched" transports
+        # the first n of one greedy order whose every prefix matches the mean of ALL
+        # control cells, so a 128-cell prediction no longer carries its draw's departure
+        # from the control mean. Reads control cells only. Inference only: a run is
+        # rescored under it without retraining (run_celleval.py --sources matched).
+        "source_cells": "random",
         # The per-condition calibration, s = clip(c ||r||^-p, 0, s_max), applied at
         # inference over the condition's own mean residual. p = 0 reduces it to a constant
         # scale and p = 1 makes the CORRECTION MAGNITUDE constant, keeping only the

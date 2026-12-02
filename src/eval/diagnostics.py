@@ -26,6 +26,7 @@ from . import baselines
 from .baselines import ConditionMeans, training_conditions
 from .conditions import condition_groups, scdfm_eval_genes  # re-exported for callers
 from .predict import condition_residual, predict_cells
+from .sources import Sources
 
 _DATASETS: dict = {}
 
@@ -259,6 +260,7 @@ def measure_transport(model, data, stats, conditions: list[str], config,
     resid_R2 pools, and it is zero at initialisation by construction.
     """
     control = data.cells(data.control_condition)
+    sources = Sources(control, config, rng)
     rows = []
     for condition in conditions:
         if condition == data.control_condition or not stats.has(condition):
@@ -267,8 +269,7 @@ def measure_transport(model, data, stats, conditions: list[str], config,
         # scDFM's eq. (15). The five cell-eval columns use 128 (their test() hard-codes
         # N = 128), but no released code computes L2, so eq. (15) is its only definition.
         size = int(stats.n[condition]) if n_cells <= 0 else n_cells
-        pick = rng.choice(control.shape[0], size=min(size, control.shape[0]),
-                          replace=False)
+        pick = sources.pick(min(size, control.shape[0]))
         sample = control[pick]
         perturbations = [data.pert_index[g] for g in data.naming.genes(condition)]
 
