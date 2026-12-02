@@ -50,7 +50,10 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from run_celleval import celleval_dir  # noqa: E402
 
 BLOCKS = {"t1v": ["double"], "t2v": ["single", "double"],
-          "t3v0": ["all"], "t3v1": ["all"], "t3v2": ["all"]}
+          "t3v0": ["all"], "t3v1": ["all"], "t3v2": ["all"],
+          # the TEST folds (scripts/test_queue.py): --ours is then an arm, base or X
+          "t1": ["all"], "t2": ["single", "double"], "t3": ["all"]}
+TEST = ("t1", "t2", "t3")
 CONTROLS = ("control", "non-targeting", "ctrl")
 GRID_A = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
 GRID_B = [0.0, 0.25, 0.5, 0.75, 1.0]
@@ -126,9 +129,15 @@ def evaluate(d: dict, scale: np.ndarray | None = None) -> dict:
 def our_runs(prefix: str, family: str, block: str, tag: str,
              sources: str = "random") -> list[tuple[dict, float]]:
     """(loaded export, the soft-gate DS mean cell-eval wrote) per seed."""
-    runs = sorted(glob.glob(os.path.join(ROOT, "results", "runs", f"{prefix}_{family}_s*")))
+    if family in TEST:
+        from test_queue import run_glob
+        pattern = run_glob(family, prefix)
+    else:
+        pattern = f"results/runs/{prefix}_{family}_s*"
+    runs = sorted(r for r in glob.glob(os.path.join(ROOT, pattern))
+                  if os.path.exists(os.path.join(r, "checkpoint.pt")))
     if not runs:
-        raise SystemExit(f"no runs results/runs/{prefix}_{family}_s*")
+        raise SystemExit(f"no runs {pattern}")
     folder = celleval_dir("soft", None, True, 128, None, block, None, sources)
     out = []
     for run in runs:
@@ -241,7 +250,9 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("families", nargs="+", choices=list(BLOCKS))
     parser.add_argument("--block", default=None)
-    parser.add_argument("--ours", required=True, help="a val_queue.py arm, <name>_<arm>")
+    parser.add_argument("--ours", required=True,
+                        help="a val_queue.py arm, <name>_<arm>; on t1 t2 t3 a test_queue.py "
+                             "arm, base or X")
     parser.add_argument("--scdfm", default=None, help="result dir of a scdfm_queue.py run")
     parser.add_argument("--iteration", default="last")
     parser.add_argument("--sweep", action="store_true")
