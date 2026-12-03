@@ -118,12 +118,62 @@ def evaluate(d: dict, scale: np.ndarray | None = None) -> dict:
             "cos": float(P[i] @ D[i] / max(nP * nD, 1e-12)),
             "s*": float(P[i] @ D[i] / max(P[i] @ P[i], 1e-12)),
             "mse": float(np.mean((Mp[i] - d["Mr"][i]) ** 2)),
+            "mae": float(np.mean(np.abs(Mp[i] - d["Mr"][i]))),
+            # cell-eval's pearson_delta: the predicted against the real change from control
+            "pd": float(np.corrcoef(P[i], D[i])[0, 1]),
             "l2": float(np.linalg.norm(Mp[i] - d["Mr"][i])),
             "DS": 1.0 - rank / n,
             "nearest": d["names"][order[0]] if rank > 0 else "",
         }
     return {"rows": rows,
-            **{k: float(np.mean([r[k] for r in rows.values()])) for k in ("mse", "l2", "DS")}}
+            **{k: float(np.mean([r[k] for r in rows.values()]))
+               for k in ("mse", "mae", "pd", "l2", "DS")}}
+
+
+def fold_of(run: str) -> str:
+    """The run's fold: its tag without the seed (nEp0fm_f3_s1 -> nEp0fm_f3, cDfmP_s4 -> cDfmP)."""
+    return re.sub(r"_s\d+$", "", run)
+
+
+def ensemble(runs: list[tuple[dict, float]]) -> list[tuple[dict, float]]:
+    """One member per fold: the seeds' predicted condition means averaged.
+
+    With matched source cells every seed transports the same control cells, so this is
+    exactly the mean of an ensemble that averages the seeds' per-cell predictions mu. The
+    real side is averaged too (each export subsampled its own real cells). DS of the
+    result is recomputed, so its cell-eval value is unknown (nan).
+    """
+    by_fold: dict[str, list[dict]] = {}
+    for d, _ in runs:
+        by_fold.setdefault(fold_of(d["run"]), []).append(d)
+    out = []
+    for fold, members in sorted(by_fold.items()):
+        first = members[0]
+        for d in members[1:]:
+            if d["names"] != first["names"] or list(d["genes"]) != list(first["genes"]):
+                raise SystemExit(f"{fold}: seeds disagree on conditions or scored genes")
+        merged = {k: first[k] for k in ("names", "labels", "genes")}
+        for k in ("Mp", "Mr", "c_pred", "c_real"):
+            merged[k] = np.mean([d[k] for d in members], axis=0)
+        merged["run"] = f"{fold} ({len(members)} seeds)"
+        out.append((merged, float("nan")))
+    return out
+
+
+def compare_ensemble(family: str, singles: list[tuple[dict, float]],
+                     ensembles: list[tuple[dict, float]]) -> None:
+    metrics = ("l2", "mse", "mae", "pd", "DS")
+    single = [evaluate(d) for d, _ in singles]
+    ens = [evaluate(d) for d, _ in ensembles]
+    print(f"\n=== {family}: {len(singles)} single runs vs {len(ens)} fold ensembles "
+          f"(means; L2 from the 128 predicted cells, not N_p) ===")
+    print("  " + f"{'':<30}" + "".join(f"{m:>10}" for m in ("L2(128)", "MSE", "MAE", "PD", "DS")))
+    print("  " + f"{'single models (mean)':<30}"
+          + "".join(f"{np.mean([e[m] for e in single]):>10.5f}" for m in metrics))
+    print("  " + f"{'ensemble (mean over folds)':<30}"
+          + "".join(f"{np.mean([e[m] for e in ens]):>10.5f}" for m in metrics))
+    for (d, _), e in zip(ensembles, ens):
+        print("  " + f"  {d['run']:<28}" + "".join(f"{e[m]:>10.5f}" for m in metrics))
 
 
 def our_runs(prefix: str, family: str, block: str, tag: str,
@@ -142,6 +192,7 @@ def our_runs(prefix: str, family: str, block: str, tag: str,
     out = []
     for run in runs:
         d = load(os.path.join(run, folder, "pred.h5ad"), os.path.join(run, folder, "real.h5ad"))
+        d["run"] = os.path.basename(run)
         out.append((d, scored_ds(os.path.join(run, folder, tag, "results.csv"))))
     return out
 
@@ -268,6 +319,10 @@ def main() -> None:
                              "shared factor, the form eval.effect_scale implements")
     parser.add_argument("--sources", default="random", choices=["random", "matched"],
                         help="read our matched-source export (run_celleval.py --sources matched)")
+    parser.add_argument("--ensemble", action="store_true",
+                        help="average each fold's seeds into one prediction (exact for "
+                             "--sources matched): prints single runs against the fold "
+                             "ensembles, and --sweep then resizes the ensembles")
     args = parser.parse_args()
     KEEP_TARGET = args.keep_target
     GRID_A = args.a or GRID_A
@@ -279,6 +334,14 @@ def main() -> None:
         if block not in BLOCKS[family]:
             parser.error(f"{family} has blocks {BLOCKS[family]}")
         runs = our_runs(args.ours, family, block, args.results_tag, args.sources)
+        if args.ensemble:
+            if args.sources != "matched":
+                print("  NOTE: random sources - seeds transported different control cells, so "
+                      "the averaged means are an approximation of a cell-level ensemble")
+            fold_runs = ensemble(runs)
+            compare_ensemble(f"{family} {block}", runs, fold_runs)
+            groups.append(fold_runs)
+            continue
         groups.append(runs)
         if args.scdfm:
             d, scored, chosen = scdfm_run(args.scdfm, family, block, args.iteration)
