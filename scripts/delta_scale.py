@@ -256,6 +256,35 @@ def table(family: str, block: str, runs, theirs, chosen, prefix) -> None:
     print(f"  scDFM: MSE {t['mse']:.5f}  DS {t['DS']:.4f}")
 
 
+def ours_table(family: str, block: str, runs: list[tuple[dict, float]], prefix: str) -> None:
+    """Per fold, per condition: our seeds' mean, with no scDFM prediction to set beside it
+    (the official test folds have only scDFM's published means). Largest real effect first.
+
+    Where a condition's DS is lost, `nearest` names the condition the prediction lands on,
+    and size / cos say whether it is too small or pointing the wrong way.
+    """
+    by_fold: dict[str, list[dict]] = {}
+    for d, _ in runs:
+        by_fold.setdefault(fold_of(d["run"]), []).append(evaluate(d))
+    fields = ("|D|", "size", "cos", "s*", "mse", "pd", "DS")
+    for fold, seeds in sorted(by_fold.items()):
+        names = sorted(seeds[0]["rows"], key=lambda n: -seeds[0]["rows"][n]["|D|"])
+        width = max(len(n) for n in names) + 2
+        print(f"\n=== {family} {block}: {fold} ({len(seeds)} seeds, mean) ===  "
+              f"(largest real effect first)")
+        print(f"{'condition':<{width}}" + "".join(f"{f:>8}" for f in fields) + "  nearest")
+        for name in names:
+            values = [np.mean([s["rows"][name][f] for s in seeds]) for f in fields]
+            nearest = Counter(s["rows"][name]["nearest"] for s in seeds
+                              if s["rows"][name]["nearest"])
+            near = f"{nearest.most_common(1)[0][0]} ({sum(nearest.values())}/{len(seeds)})" \
+                if nearest else ""
+            print(f"{name:<{width}}" + "".join(f"{v:>8.3f}" if f != "mse" else f"{v:>8.5f}"
+                                               for f, v in zip(fields, values)) + f"  {near}")
+        print(f"  fold mean: MSE {np.mean([s['mse'] for s in seeds]):.5f}  PD "
+              f"{np.mean([s['pd'] for s in seeds]):.4f}  DS {np.mean([s['DS'] for s in seeds]):.4f}")
+
+
 def sweep(groups: list[list[tuple[dict, float]]], theirs: list[dict], prefix: str) -> None:
     """groups: one list of seeds per family. Metrics are averaged over seeds, then families."""
     norms = [np.linalg.norm(d["Mp"] - d["c_pred"], axis=1) for runs in groups for d, _ in runs]
@@ -349,7 +378,7 @@ def main() -> None:
             if not args.sweep:
                 table(family, block, runs, (d, scored), chosen, args.ours)
         elif not args.sweep:
-            parser.error("the per-condition table needs --scdfm")
+            ours_table(family, block, runs, args.ours)
     if args.sweep:
         for runs, family in zip(groups, args.families):
             for d, scored in runs:

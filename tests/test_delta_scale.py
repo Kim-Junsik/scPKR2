@@ -65,3 +65,14 @@ def test_mae_and_pearson_delta():
     P, D = d["Mp"] - d["c_pred"], d["Mr"] - d["c_real"]
     assert out["mae"] == pytest.approx(np.mean(np.abs(d["Mp"] - d["Mr"]), axis=1).mean())
     assert out["pd"] == pytest.approx(np.mean([np.corrcoef(p, q)[0, 1] for p, q in zip(P, D)]))
+
+
+def test_ours_table_prints_each_fold_without_scdfm(capsys):
+    runs = [(export(f"nEp0fm_comb_f{f}_s{s}", 10 * f + s), float("nan"))
+            for f in (0, 1) for s in (0, 1)]
+    ds.ours_table("t2", "single", runs, "base")
+    out = capsys.readouterr().out
+    assert "nEp0fm_comb_f0 (2 seeds, mean)" in out and "nEp0fm_comb_f1 (2 seeds, mean)" in out
+    assert out.count("fold mean: MSE") == 2
+    for name in runs[0][0]["names"]:
+        assert name in out
