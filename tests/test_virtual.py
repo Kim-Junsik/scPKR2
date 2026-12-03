@@ -73,12 +73,17 @@ def one_fold(monkeypatch):
     READ.clear()
 
 
-def sets(config, data, stats, train=TRAIN):
+def sets(config, data, stats, train=TRAIN, kind=None):
+    if kind is not None:
+        config["train"]["virtual_target"] = kind
     return virtual.VirtualSets(data, stats, list(train), config, "cpu")
 
 
 def test_the_default_is_off():
-    assert config_module.load([])["train"]["virtual_weight"] == 0.0
+    defaults = config_module.load([])["train"]
+    assert defaults["virtual_weight"] == 0.0
+    # the runs trained before the additive target keep the meaning of their configs
+    assert defaults["virtual_target"] == "ridge"
 
 
 def test_the_pool_is_unmeasured_and_never_held_out():
@@ -93,21 +98,70 @@ def test_the_pool_is_unmeasured_and_never_held_out():
     assert {frozenset(p) for p in (("A", "D"), ("C", "E"))} == pool
 
 
-def test_only_training_means_are_read():
+@pytest.mark.parametrize("kind", ["ridge", "additive"])
+def test_only_training_means_are_read(kind):
     config, data, stats = world()
     READ.clear()
-    built = sets(config, data, stats)
+    built = sets(config, data, stats, kind=kind)
     for _ in range(20):
         built.draw()
     assert set(READ) <= set(TRAIN)
 
 
-def test_held_out_cells_do_not_move_the_target():
+@pytest.mark.parametrize("kind", ["ridge", "additive"])
+def test_held_out_cells_do_not_move_the_target(kind):
     config, data, stats = world()
-    before = sets(config, data, stats).target(("A", "D"))
+    before = sets(config, data, stats, kind=kind).target(("A", "D"))
     for condition in TEST + EXCLUDED:
         dict.__setitem__(stats.mean, condition, stats.mean[condition] + 100.0)
-    assert torch.equal(before, sets(config, data, stats).target(("A", "D")))
+    assert torch.equal(before, sets(config, data, stats, kind=kind).target(("A", "D")))
+
+
+# ------------------------------------------- the additive target (train.virtual_target)
+
+def test_the_additive_target_is_control_plus_the_measured_singles():
+    config, data, stats = world()
+    built = sets(config, data, stats, kind="additive")
+    mean = lambda c: torch.as_tensor(dict.__getitem__(stats.mean, c), dtype=torch.float32)
+    control = torch.as_tensor(stats.control, dtype=torch.float32)
+    expected = (mean("A") + mean("D") - control).clamp_min(0.0)
+    assert torch.allclose(built.target(("A", "D")), expected, atol=1e-6)
+    # only the singles' means are read: no double enters the target
+    READ.clear()
+    sets(config, data, stats, kind="additive")
+    assert set(READ) == {"A", "B", "C", "D"}
+
+
+def test_the_additive_pool_is_pairs_whose_both_singles_were_measured():
+    config, data, stats = world()
+    built = sets(config, data, stats, kind="additive")
+    # E occurs in training doubles but was never measured alone (it is held out), so C+E -
+    # in the ridge pool - has no additive target; every measured single is a training
+    # condition, so no single is left to draw.
+    assert {frozenset(s) for s in built.pairs} == {frozenset(("A", "D"))}
+    assert built.singles == [] and built.single_share == 0.0
+    ridge_pool = sets(config, data, stats, kind="ridge")
+    assert frozenset(("C", "E")) in {frozenset(s) for s in ridge_pool.pairs}
+
+
+def test_the_additive_target_fits_nothing(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the additive target must not fit a ridge")
+
+    monkeypatch.setattr(virtual, "ridge", refuse)
+    monkeypatch.setattr(virtual, "leave_one_out", refuse)
+    config, data, stats = world()
+    built = sets(config, data, stats, kind="additive")
+    assert built.alpha is None
+    for _ in range(5):
+        members, target = built.draw()
+        assert len(members) == 2 and torch.isfinite(target).all()
+
+
+def test_an_unknown_target_is_refused():
+    config, data, stats = world()
+    with pytest.raises(SystemExit, match="additive or ridge"):
+        sets(config, data, stats, kind="lasso")
 
 
 def test_leave_one_out_is_the_refit_it_stands_for():
@@ -142,9 +196,10 @@ def test_no_unmeasured_set_is_an_error():
         sets(config, data, stats, ["A", "B", "A+B"])
 
 
-def run(weight):
+def run(weight, kind="ridge"):
     config, data, stats = world()
     config["train"]["virtual_weight"] = weight
+    config["train"]["virtual_target"] = kind
     torch.manual_seed(0)
     model = PathwayModulation(config, FakeObservables(), len(PERTS))
     torch.manual_seed(0)
@@ -162,12 +217,20 @@ def run(weight):
     return model, parts, drawn
 
 
-def test_weight_zero_trains_as_before_and_one_adds_the_term():
-    off, parts_off, _ = run(0.0)
-    on, parts_on, _ = run(1.0)
+@pytest.mark.parametrize("kind", ["ridge", "additive"])
+def test_weight_zero_trains_as_before_and_one_adds_the_term(kind):
+    off, parts_off, _ = run(0.0, kind)
+    on, parts_on, _ = run(1.0, kind)
     assert "virtual" not in parts_off
     assert np.isfinite(parts_on["virtual"]) and parts_on["virtual"] > 0
     assert any(not torch.equal(a, b) for a, b in zip(off.parameters(), on.parameters()))
+
+
+def test_the_two_targets_train_different_models():
+    ridge_run, _, _ = run(1.0, "ridge")
+    additive_run, _, _ = run(1.0, "additive")
+    assert any(not torch.equal(a, b)
+               for a, b in zip(ridge_run.parameters(), additive_run.parameters()))
 
 
 def test_switching_it_on_draws_the_same_cells():

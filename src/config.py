@@ -647,10 +647,16 @@ DEFAULTS: dict[str, Any] = {
         "head_on_pairs": False,
         # virtual: each step also draws one perturbation set nobody measured - no training
         # condition and no held-out one - and charges its predicted mean's squared distance
-        # to the ridge composition fitted on the training conditions (train/virtual.py).
+        # to a composition of training effects (train/virtual.py, virtual_target below).
         # It says what an UNSEEN pair should look like, where the data say nothing. In
         # units of gene_endpoint_weight: 1 weighs an unseen set as a measured one. 0 = off.
         "virtual_weight": 0.0,
+        # What that composition is. additive: control plus the measured singles' mean
+        # effects - the additive expectation, nothing fitted; pairs of perturbations both
+        # measured alone in training only. ridge: the one-hot ridge fitted on every
+        # training condition (the runs up to 2026-12-03, nEp0fmV among them). ridge stays
+        # the default so those runs' configs still mean what they meant.
+        "virtual_target": "ridge",
 
         # --- the residual target ---
         # ridge  r_S = m_S - m_ctrl - sum_a w_a, the residual the additive component

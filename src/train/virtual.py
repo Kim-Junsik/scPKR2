@@ -10,17 +10,24 @@ and charges the predicted mean's squared distance to
 
     max(m_ctrl + sum_a w_a, 0)
 
-with w the ridge composition fitted on the TRAINING conditions. Where there is data the model
-still fits the data; where there is none, it is told to compose.
+Where there is data the model still fits the data; where there is none, it is told to compose.
+What w_a is, is train.virtual_target:
 
-WHAT THE POOL HOLDS. Every single and pair of perturbations that occur in training, except
-the sets training conditions hold and every held-out set - validation, test and excluded
-alike. No held-out condition's cells, mean or name enters the loss.
+  additive  w_a = m_a - m_ctrl, the measured single's mean effect: the target is the additive
+            expectation, the null model a genetic interaction is defined against (Norman et
+            al. 2019; Mani et al. 2008). Nothing is fitted and there is no strength to choose.
+            A perturbation never measured alone in training has no w_a, so no set holds it -
+            and since every measured single is a training condition, the pool is pairs only.
+  ridge     w the one-hot ridge composition fitted on every TRAINING condition, singles and
+            doubles (the runs up to 2026-12-03). Its strength is the one of ALPHAS with the
+            smallest leave-one-condition-out error over the training conditions, over every
+            modelled gene (never the scored ones), counting only conditions whose
+            perturbations all occur in another training condition: leaving out the only
+            condition a perturbation occurs in measures nothing.
 
-THE RIDGE STRENGTH IS NOT TUNED BY HAND. It is the one of ALPHAS with the smallest
-leave-one-condition-out error over the training conditions, over every modelled gene (never
-the scored ones), counting only conditions whose perturbations all occur in another training
-condition: leaving out the only condition a perturbation occurs in measures nothing.
+WHAT THE POOL HOLDS. Every single and pair of perturbations that have a w_a, except the sets
+training conditions hold and every held-out set - validation, test and excluded alike. No
+held-out condition's cells, mean or name enters the loss.
 """
 
 from __future__ import annotations
@@ -74,12 +81,23 @@ class VirtualSets:
     def __init__(self, data, stats, conditions: list[str], config: dict, device: str,
                  log=lambda message: None):
         naming = data.naming
-        self.perturbations = sorted({p for c in conditions for p in naming.genes(c)})
-        x = one_hot(conditions, self.perturbations, naming)
-        y = np.stack([stats.mean[c] - stats.control for c in conditions]).astype(np.float64)
-        errors = leave_one_out(x, y)
-        self.alpha = min(errors, key=errors.get)
-        weights = ridge(x, y, self.alpha)
+        self.kind = str(config["train"].get("virtual_target", "ridge"))
+        if self.kind == "additive":
+            measured = {naming.genes(c)[0]: c for c in conditions if naming.is_single(c)}
+            self.perturbations = sorted(measured)
+            weights = np.zeros((len(measured), len(stats.control)))
+            for row, p in enumerate(self.perturbations):
+                weights[row] = stats.mean[measured[p]] - stats.control
+            self.alpha, errors = None, {}
+        elif self.kind == "ridge":
+            self.perturbations = sorted({p for c in conditions for p in naming.genes(c)})
+            x = one_hot(conditions, self.perturbations, naming)
+            y = np.stack([stats.mean[c] - stats.control for c in conditions]).astype(np.float64)
+            errors = leave_one_out(x, y)
+            self.alpha = min(errors, key=errors.get)
+            weights = ridge(x, y, self.alpha)
+        else:
+            raise SystemExit(f"train.virtual_target is additive or ridge, not {self.kind!r}")
 
         fold = splits.folds(config, config["split"]["method"])[config["split"]["fold"]]
         taken = {frozenset(naming.genes(c))
@@ -88,8 +106,9 @@ class VirtualSets:
         pool = [s for k in (1, 2) for s in itertools.combinations(self.perturbations, k)
                 if frozenset(s) not in taken]
         if not pool:
-            raise SystemExit("train.virtual_weight: every set of training perturbations is "
-                             "either measured or held out, so there is none to draw")
+            raise SystemExit(f"train.virtual_weight: every set of training perturbations with "
+                             f"a {self.kind} target is either measured or held out, so there "
+                             f"is none to draw")
         # A pool of 4,900 pairs and 10 singles drawn uniformly would visit a single once in
         # 500 steps. The order is drawn first: a single as often as singles are unmeasured,
         # and never more than half the time.
@@ -105,10 +124,15 @@ class VirtualSets:
         # Its own stream: switching the term on must not change which control and target
         # cells, or which OT pairs, the rest of training draws.
         self.rng = np.random.default_rng([int(config["train"]["seed"]), 7919])
+        if self.kind == "additive":
+            how = (f"additive target: the measured singles of {len(self.perturbations)} "
+                   f"perturbations, nothing fitted")
+        else:
+            how = (f"ridge alpha {self.alpha:g} by leave-one-out over {len(conditions)} "
+                   f"training conditions ("
+                   + ", ".join(f"{a:g}: {e:.3f}" for a, e in errors.items()) + ")")
         log(f"  virtual sets: {len(self.singles)} singles and {len(self.pairs)} pairs "
-            f"(single share {self.single_share:.2f}), ridge alpha {self.alpha:g} by "
-            f"leave-one-out over {len(conditions)} training conditions ("
-            + ", ".join(f"{a:g}: {e:.3f}" for a, e in errors.items()) + ")")
+            f"(single share {self.single_share:.2f}), {how}")
 
     def target(self, names) -> torch.Tensor:
         """max(m_ctrl + sum_a w_a, 0), [G]: a mean expression cannot be negative."""

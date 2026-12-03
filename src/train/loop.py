@@ -394,7 +394,7 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
             totals["head"].append(float(head_loss))
 
             if virtual is not None:
-                # The same control cells, a set nobody measured, the ridge's answer for it.
+                # The same control cells, a set nobody measured, its composed target.
                 # On gene_endpoint_weight's scale, so 1 charges an unseen set what a
                 # training condition's mean is charged.
                 members, composed = virtual.draw()
