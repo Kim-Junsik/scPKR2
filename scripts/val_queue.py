@@ -344,8 +344,8 @@ def main() -> None:
     paths = write(args.name, jobs, queues, out_dir)
     print(f"{len(jobs)} runs over {len(queues)} queues -> {out_dir}")
     for path, count in paths:
-        print(f"  sh {path}   ({count} runs)")
-    print(f"  then: sh {os.path.join(out_dir, 'compare.sh')}")
+        print(f"  sh {os.path.abspath(path)}   ({count} runs)")
+    print(f"  then: sh {os.path.abspath(os.path.join(out_dir, 'compare.sh'))}")
 
 
 if __name__ == "__main__":

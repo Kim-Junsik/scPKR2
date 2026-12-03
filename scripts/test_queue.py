@@ -195,13 +195,13 @@ def main() -> None:
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(vq.queue_lines(mine, gpu, slot, index == 0, caches)))
         os.chmod(path, 0o755)
-        print(f"  sh {path}   ({len(mine)} runs)")
+        print(f"  sh {os.path.abspath(path)}   ({len(mine)} runs)")
     for name, base_only in (("compare_base.sh", True), ("compare.sh", False)):
         path = os.path.join(out_dir, name)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(compare_lines(jobs, base_only)))
         os.chmod(path, 0o755)
-        print(f"  then: sh {path}")
+        print(f"  then: sh {os.path.abspath(path)}")
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as handle:
         json.dump({"jobs": jobs}, handle, indent=2)
     print(f"{len(jobs)} runs over {len(queues)} queues -> {out_dir}")

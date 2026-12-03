@@ -241,12 +241,12 @@ def main() -> None:
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(lines))
         os.chmod(path, 0o755)
-        print(f"  sh {path}   ({len(mine)} ensembles)")
+        print(f"  sh {os.path.abspath(path)}   ({len(mine)} ensembles)")
     path = os.path.join(out_dir, "compare.sh")
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write("\n".join(compare_lines(arms, effects, args.sources, blends)))
     os.chmod(path, 0o755)
-    print(f"  sh {path}")
+    print(f"  sh {os.path.abspath(path)}")
 
 
 if __name__ == "__main__":
