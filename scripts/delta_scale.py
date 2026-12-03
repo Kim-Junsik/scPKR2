@@ -433,6 +433,11 @@ def main() -> None:
                              "--sources matched): prints single runs against the fold "
                              "ensembles, and --sweep then resizes the ensembles")
     args = parser.parse_args()
+    # A run's config names its cache and split files relative to the repo root (--blend
+    # reads them), so work from there whatever directory this was started in.
+    if args.scdfm:
+        args.scdfm = os.path.abspath(args.scdfm)
+    os.chdir(ROOT)
     KEEP_TARGET = args.keep_target
     GRID_A = args.a or GRID_A
     GRID_B = args.b or GRID_B
