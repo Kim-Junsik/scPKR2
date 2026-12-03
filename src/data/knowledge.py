@@ -32,10 +32,57 @@ import scipy.sparse as sp
 from scipy.sparse.linalg import eigsh
 
 KINDS = ("none", "zero", "string", "moa", "esm", "string_esm")
+_STRING_CACHE: dict[tuple, tuple[list[str], np.ndarray]] = {}
+
+
+def _string_inputs(string_dir: str) -> list[str]:
+    return [os.path.join(string_dir, "string_info.txt.gz"),
+            os.path.join(string_dir, "string_links.txt.gz")]
+
+
+def _fingerprint(paths: list[str]) -> np.ndarray:
+    """Size and modification time of each input, so a changed STRING file is recomputed."""
+    return np.array([[os.path.getsize(p), os.stat(p).st_mtime_ns] for p in paths],
+                    dtype=np.int64)
 
 
 def string_embedding(string_dir: str, min_score: int, dim: int
                      ) -> tuple[list[str], np.ndarray]:
+    """_compute_string_embedding, computed once per input and kept.
+
+    Reading the 13M-link file and the eigendecomposition take minutes, and every model
+    built with STRING knowledge needs them: a seed ensemble loads three, and eight scoring
+    queues starting together made 24 identical computations fight over the CPU for over an
+    hour. The result is deterministic, so it is kept in memory for the process and in
+    string_dir as embedding_s<min_score>_d<dim>.npz (written atomically, keyed on the
+    inputs' size and mtime) for every other process. The arrays returned are copies and
+    are exactly what the computation returns.
+    """
+    key = (os.path.abspath(string_dir), int(min_score), int(dim))
+    if key not in _STRING_CACHE:
+        inputs = _string_inputs(string_dir)
+        cache = os.path.join(string_dir, f"embedding_s{int(min_score)}_d{int(dim)}.npz")
+        loaded = None
+        if os.path.exists(cache) and all(os.path.exists(p) for p in inputs):
+            saved = np.load(cache, allow_pickle=False)
+            if np.array_equal(saved["fingerprint"], _fingerprint(inputs)):
+                loaded = ([str(n) for n in saved["names"]], saved["vectors"])
+        if loaded is None:
+            loaded = _compute_string_embedding(string_dir, min_score, dim)
+            try:
+                tmp = f"{cache}.{os.getpid()}.tmp.npz"
+                np.savez(tmp, names=np.array(loaded[0]), vectors=loaded[1],
+                         fingerprint=_fingerprint(inputs))
+                os.replace(tmp, cache)
+            except OSError:
+                pass  # a read-only string_dir still works, it just recomputes next time
+        _STRING_CACHE[key] = loaded
+    names, vectors = _STRING_CACHE[key]
+    return list(names), vectors.copy()
+
+
+def _compute_string_embedding(string_dir: str, min_score: int, dim: int
+                              ) -> tuple[list[str], np.ndarray]:
     """(gene symbols, [n, dim]) - the top non-trivial eigenvectors of STRING's
     normalised adjacency at combined_score >= min_score.
 

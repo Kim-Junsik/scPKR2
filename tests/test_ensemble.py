@@ -179,3 +179,9 @@ def test_compare_reads_singles_as_scored_and_ensembles_rescaled():
     assert ("--group single --group-export --device cuda --per-run base:m='results/runs/"
             "nEp0fm_comb_f*_s*' baseens:1.2m='results/runs/nEp0fmens_comb_f*'") in text
     assert "base:m='results/runs/cDfmP_s?' baseens:m='results/runs/cDfmPens_g*'" in text
+
+
+def test_queue_header_caps_the_threads_of_every_process():
+    text = "\n".join(eq.queue_header(2, 0, "a"))
+    assert 'export OMP_NUM_THREADS="$THREADS" MKL_NUM_THREADS="$THREADS"' in text
+    assert text.index("export OMP_NUM_THREADS") < text.index('if [ ! -x "$CELLEVAL_PY" ]')

@@ -203,8 +203,14 @@ def load_run(run_dir: str, device: str = "cpu", gate: str | None = None,
     from .ensemble import EnsembleModel, is_ensemble, members_of
 
     if is_ensemble(run_dir):
-        loaded = [load_run(m, device, gate, checkpoint_name, eval_overrides)
-                  for m in members_of(run_dir)]
+        import time
+
+        loaded, paths = [], members_of(run_dir)
+        for index, member in enumerate(paths, start=1):
+            start = time.time()
+            loaded.append(load_run(member, device, gate, checkpoint_name, eval_overrides))
+            print(f"  member {index}/{len(paths)} {os.path.basename(member)} loaded "
+                  f"({time.time() - start:.0f} s)", flush=True)
         config = loaded[0][0]
         for other in loaded[1:]:
             if (other[0]["split"] != config["split"]
