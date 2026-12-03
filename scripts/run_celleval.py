@@ -298,7 +298,9 @@ if __name__ == "__main__":
 def celleval_dir(gate: str | None, variant: str | None,
                  bounded: bool = False, pred_cells: int | None = None,
                  baseline: str | None = None, group: str | None = None,
-                 effect: float | None = None, sources: str | None = None) -> str:
+                 effect: float | None = None, sources: str | None = None,
+                 closed_form: float | None = None,
+                 closed_form_alpha: float | None = None) -> str:
     """The export folder for one (gate, variant) reading of a checkpoint.
 
     scripts/paper_table.py imports THIS function rather than rebuilding the name,
@@ -323,6 +325,13 @@ def celleval_dir(gate: str | None, variant: str | None,
     # export is a different export of the same run. 1 is the run as trained: no suffix.
     if effect is not None and float(effect) != 1.0:
         name = f"{name}_e{float(effect):g}".replace(".", "p")
+    # The closed-form blend (eval.closed_form) moves every predicted cell too; its ridge
+    # strength goes in the name only when it is set by hand rather than by LOO.
+    if closed_form:
+        tag = f"_cf{float(closed_form):g}"
+        if closed_form_alpha is not None:
+            tag += f"a{float(closed_form_alpha):g}"
+        name = name + tag.replace(".", "p")
     # A reference prediction has no gate, so it does not carry one in its name.
     if baseline:
         name = f"celleval_baseline_{baseline}"
@@ -423,6 +432,14 @@ def main() -> None:
                         help="eval.effect_scale: every predicted mean becomes x + S (mu - x) "
                              "before the gate. Chosen per table on the validation splits "
                              "(scripts/delta_scale.py --sweep). Goes in the folder name")
+    parser.add_argument("--closed-form", type=float, default=None, metavar="BETA",
+                        help="eval.closed_form: every predicted mean becomes "
+                             "x + S [(1 - BETA) (mu - x) + BETA C], C the evidence ridge's "
+                             "effect fitted on the training conditions "
+                             "(src/eval/closed_form.py). Goes in the folder name")
+    parser.add_argument("--closed-form-alpha", type=float, default=None, metavar="A",
+                        help="eval.closed_form_alpha: that ridge's strength (default: "
+                             "leave-one-condition-out over the training conditions)")
     parser.add_argument("--sources", default="random", choices=["random", "matched"],
                         help="eval.source_cells: which control cells are transported. "
                              "matched = the same representative cells for every condition, "
@@ -455,6 +472,11 @@ def main() -> None:
     if args.sources != "random":
         calibration = dict(calibration or {})
         calibration["source_cells"] = args.sources
+    if args.closed_form:
+        calibration = dict(calibration or {})
+        calibration["closed_form"] = float(args.closed_form)
+        if args.closed_form_alpha is not None:
+            calibration["closed_form_alpha"] = float(args.closed_form_alpha)
 
     # The gate AND the calibration go in the folder name. Both change the predictions
     # this export holds, so an export made under one must never overwrite an export made
@@ -462,7 +484,8 @@ def main() -> None:
     # being compared against, silently.
     out_dir = os.path.join(args.run_dir, celleval_dir(
         args.gate, args.calibration, args.bound_mean, args.pred_cells, args.baseline,
-        args.group, args.effect_scale, args.sources))
+        args.group, args.effect_scale, args.sources, args.closed_form,
+        args.closed_form_alpha))
     export_dir = out_dir
     if args.results_tag:
         # Scores from a second cell-eval version go BESIDE the export, not over the

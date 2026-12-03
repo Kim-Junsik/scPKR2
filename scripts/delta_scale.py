@@ -211,30 +211,42 @@ def our_runs(prefix: str, family: str, block: str, tag: str,
 _CLOSED_FORM: dict[tuple, tuple] = {}
 
 
-def closed_form_effects(d: dict) -> np.ndarray:
-    """[conditions, scored genes]: src/eval/closed_form.EvidenceRidge fitted on the training
-    conditions of d's run - its own cache, split and fold, read from its checkpoint."""
+def closed_form_effects(d: dict, alpha: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """[conditions, scored genes] and [conditions] bool: src/eval/closed_form.EvidenceRidge
+    fitted on the training conditions of d's run - its own cache, split and fold, read from
+    its checkpoint, as load_run attaches it - and whether it knows every perturbation of the
+    condition (where it does not, the blend keeps the model alone, as predict() does)."""
     import torch
 
     from src.data import splits
     from src.eval import baselines
-    from src.eval.closed_form import EvidenceRidge
+    from src.eval.closed_form import fitted
     from src.eval.diagnostics import _dataset
 
-    config = torch.load(os.path.join(d["path"], "checkpoint.pt"), map_location="cpu",
+    path = d["path"]
+    if not os.path.exists(os.path.join(path, "checkpoint.pt")):
+        from src.eval.ensemble import members_of  # an ensemble: its members share the split
+        path = members_of(path)[0]
+    config = torch.load(os.path.join(path, "checkpoint.pt"), map_location="cpu",
                         weights_only=False)["config"]
     method = config["split"]["method"]
     key = (config["data"]["cache_h5ad"], method, config["split"]["fold"],
-           config["split"].get("source"), config["split"].get("validation_fold"))
+           config["split"].get("source"), config["split"].get("validation_fold"), alpha)
     if key not in _CLOSED_FORM:
         data, stats = _dataset(config)
         fold = splits.folds(config, method)[config["split"]["fold"]]
-        ridge = EvidenceRidge(stats, baselines.training_conditions(stats, fold, method))
+        train = baselines.subsample_conditions(
+            baselines.training_conditions(stats, fold, method), data.naming,
+            float(config["split"].get("train_condition_fraction", 1.0)),
+            int(config["split"].get("train_condition_seed", 0)))
+        ridge = fitted(stats, train, alpha)
         by_key = {key_of: c for c in stats.mean for key_of in [key_fn(c)]}
         _CLOSED_FORM[key] = (ridge, by_key, {g: i for i, g in enumerate(data.gene_names)})
     ridge, by_key, gene_index = _CLOSED_FORM[key]
     columns = [gene_index[g] for g in d["genes"]]
-    return np.stack([ridge.effect(by_key[name])[columns] for name in d["names"]])
+    effects = np.stack([ridge.effect(by_key[name])[columns] for name in d["names"]])
+    covered = np.array([ridge.covered(by_key[name]) for name in d["names"]])
+    return effects, covered
 
 
 def key_fn(condition: str) -> str:
@@ -242,13 +254,18 @@ def key_fn(condition: str) -> str:
 
 
 def blend_sweep(groups: list[list[tuple[dict, float]]], betas: list[float],
-                scales: list[float]) -> None:
+                scales: list[float], alpha: float | None = None) -> None:
     """Every prediction becomes c + a [(1 - beta) P + beta C], clipped at 0: P the model's
-    effect, C the closed-form one. beta = 0, a = 1 is the model as scored."""
+    effect, C the closed-form one. beta = 0, a = 1 is the model as scored. A condition the
+    ridge does not cover keeps beta = 0 (c + a P), as eval.closed_form does."""
     for runs in groups:
         for d, _ in runs:
-            d["C"] = closed_form_effects(d)
+            d["C"], d["covered"] = closed_form_effects(d, alpha)
+    uncovered = sorted({n for runs in groups for d, _ in runs
+                        for n, c in zip(d["names"], d["covered"]) if not c})
     print("\n=== blend with the closed-form evidence ridge: c + a [(1-beta) P + beta C] ===")
+    if uncovered:
+        print(f"  model alone (a perturbation in no training condition): {', '.join(uncovered)}")
     results = {}
     for beta in betas:
         for a in scales:
@@ -257,8 +274,9 @@ def blend_sweep(groups: list[list[tuple[dict, float]]], betas: list[float],
                 scored = []
                 for d, _ in runs:
                     P = d["Mp"] - d["c_pred"]
-                    mixed = {**d, "Mp": np.maximum(d["c_pred"] + a * ((1 - beta) * P
-                                                                     + beta * d["C"]), 0.0)}
+                    b = beta * d["covered"][:, None]
+                    mixed = {**d, "Mp": np.maximum(d["c_pred"] + a * ((1 - b) * P
+                                                                     + b * d["C"]), 0.0)}
                     scored.append(evaluate(mixed))
                 per_family.append({k: np.mean([e[k] for e in scored])
                                    for k in ("mse", "mae", "pd", "l2", "DS")})
@@ -428,6 +446,9 @@ def main() -> None:
                         help="mix every prediction with the closed-form evidence ridge "
                              "(src/eval/closed_form.py) at these betas, for each --a scale "
                              "(default betas 0 0.25 0.5 0.75 1)")
+    parser.add_argument("--blend-alpha", type=float, default=None, metavar="A",
+                        help="the closed form's ridge strength (default: leave-one-condition-"
+                             "out over the training conditions, as eval.closed_form_alpha)")
     parser.add_argument("--ensemble", action="store_true",
                         help="average each fold's seeds into one prediction (exact for "
                              "--sources matched): prints single runs against the fold "
@@ -467,7 +488,8 @@ def main() -> None:
         elif not args.sweep:
             ours_table(family, block, runs, args.ours)
     if args.blend is not None:
-        blend_sweep(groups, args.blend or [0.0, 0.25, 0.5, 0.75, 1.0], args.a or [1.0])
+        blend_sweep(groups, args.blend or [0.0, 0.25, 0.5, 0.75, 1.0], args.a or [1.0],
+                    args.blend_alpha)
         return
     if args.sweep:
         for runs, family in zip(groups, args.families):

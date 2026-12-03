@@ -252,8 +252,28 @@ def load_run(run_dir: str, device: str = "cpu", gate: str | None = None,
     fold = splits.folds(config, method)[config["split"]["fold"]]
     model, _, _ = build_model(config, data, stats, fold, method, device)
     model.load_state_dict(checkpoint["model"])
+    if float(config["eval"].get("closed_form") or 0.0):
+        attach_closed_form(model, config, data, stats, fold, method)
     model.eval()
     return config, data, stats, fold, model
+
+
+def attach_closed_form(model, config: dict, data, stats, fold: dict, method: str) -> None:
+    """eval.closed_form: the evidence ridge (src/eval/closed_form.py) on the training
+    conditions build_model trained on, as a table over the model's perturbation indices."""
+    from .closed_form import fitted
+
+    train = baselines.subsample_conditions(
+        training_conditions(stats, fold, method), data.naming,
+        float(config["split"].get("train_condition_fraction", 1.0)),
+        int(config["split"].get("train_condition_seed", 0)))
+    alpha = config["eval"].get("closed_form_alpha")
+    ridge = fitted(stats, train, None if alpha is None else float(alpha))
+    effects, known = ridge.table(list(data.perturbations))
+    model.attach_closed_form(torch.from_numpy(effects), torch.from_numpy(known),
+                             torch.from_numpy(np.asarray(stats.control, dtype=np.float64)))
+    print(f"  closed form attached: beta {config['eval']['closed_form']:g}, alpha "
+          f"{ridge.alpha:g}, {int(known.sum())}/{len(known)} perturbations known", flush=True)
 
 
 def _ratio(predicted: np.ndarray, true: np.ndarray) -> float:

@@ -126,6 +126,12 @@ class PathwayModulation(nn.Module):
         self.residual_scale_max = float(config["eval"].get("residual_scale_max", 4.0))
         # Inference only - src/config.py eval.effect_scale. 1 leaves predict() as trained.
         self.effect_scale = float(config["eval"].get("effect_scale", 1.0))
+        # Inference only - eval.closed_form. The ridge itself is attached by load_run
+        # (attach_closed_form), which has the training conditions; predict() refuses to
+        # run with beta > 0 and nothing attached.
+        self.closed_form_weight = float(config["eval"].get("closed_form", 0.0) or 0.0)
+        self.closed_form_effects = None
+        self.closed_form_known = None
         if self.residual_coefficient is not None:
             self.residual_scale = 1.0
 
@@ -200,10 +206,52 @@ class PathwayModulation(nn.Module):
         Not for the control: it has no perturbation, and its prediction is x already.
         """
         params = self(x, perturbations)
-        if self.effect_scale != 1.0 and perturbations:
-            params = rescale_effect(params, x, self.effect_scale,
-                                    bool(getattr(self.modulation, "bound_mean", False)))
+        if not perturbations:
+            return self.head.point_estimate(params)
+        scale, shift = self.effect_scale, None
+        beta = self.closed_form_weight
+        if beta:
+            if self.closed_form_effects is None:
+                raise RuntimeError("eval.closed_form > 0 but no closed form is attached "
+                                   "(src/eval/diagnostics.load_run attaches it)")
+            # Only where the ridge knows every perturbation; elsewhere the model alone.
+            if bool(self.closed_form_known[perturbations].all()):
+                shift = scale * beta * self.closed_form_shift(
+                    x, self.closed_form_effects[perturbations].sum(dim=0))
+                scale = scale * (1.0 - beta)
+        if scale != 1.0 or shift is not None:
+            params = rescale_effect(params, x, scale,
+                                    bool(getattr(self.modulation, "bound_mean", False)),
+                                    shift)
         return self.head.point_estimate(params)
+
+    def closed_form_shift(self, x: torch.Tensor, effect: torch.Tensor) -> torch.Tensor:
+        """The closed form's population change `effect` ([G]) as a change of each cell
+        ([B, G]), in the readout's own form mu = x e^u + softplus(v): a RISE is an added
+        amount, the same for every cell; a FALL is a factor on x, 1 + effect / control mean,
+        so a cell that does not express the gene loses nothing. Added as a constant, a fall
+        is clipped at zero in every such cell and about a third of the closed form's change
+        never reaches the mean (ComboSciPlex test, 1,000 genes). Here the mean of the cells
+        moves by `effect` exactly when the sources' mean is the control mean (matched
+        sources), short only where a fall exceeds the control mean itself."""
+        factor = (effect / self.closed_form_control.clamp(min=1e-6)).clamp(min=-1.0)
+        return torch.where(effect < 0, x * factor, effect.expand_as(x))
+
+    def attach_closed_form(self, effects: torch.Tensor, known: torch.Tensor,
+                           control: torch.Tensor) -> None:
+        """The closed form's w_a per perturbation index ([P, G]), whether it has one ([P]
+        bool), and the control mean ([G]) its falls are taken relative to. Buffers outside
+        the state dict, so they follow .to() and never enter a checkpoint."""
+        reference = next(self.parameters())
+        for name in ("closed_form_effects", "closed_form_known", "closed_form_control"):
+            if hasattr(self, name):
+                delattr(self, name)
+        self.register_buffer("closed_form_effects",
+                             effects.to(reference.device, reference.dtype), persistent=False)
+        self.register_buffer("closed_form_known", known.to(reference.device, torch.bool),
+                             persistent=False)
+        self.register_buffer("closed_form_control",
+                             control.to(reference.device, reference.dtype), persistent=False)
 
     def predict_scaled(self, x: torch.Tensor, perturbations: list[int],
                        scale: float) -> torch.Tensor:

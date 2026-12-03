@@ -42,27 +42,35 @@ COLUMNS = [("L2", None, False), ("MSE", "mse", False), ("MAE", "mae", False),
            ("DS", "discrimination_score_l1", True)]
 
 
-def reading(name: str) -> tuple[float | None, str]:
+def reading(name: str) -> tuple[float | None, str, float | None, float | None]:
     """'V' -> (None, random); 'V:1.25' -> (1.25, random); 'V:m' -> (None, matched);
-    'V:1.25m' -> (1.25, matched). The part after ':' names how the runs are read."""
+    'V:1.25m' -> (1.25, matched). The part after ':' names how the runs are read.
+    A trailing '+cfB' or '+cfBaA' adds the closed-form blend (run_celleval.py
+    --closed-form B [--closed-form-alpha A]): 'Vens:1.2m+cf0.75' -> (1.2, matched, 0.75,
+    None). Returned as (effect, sources, closed_form, closed_form_alpha)."""
     _, _, spec = name.partition(":")
+    spec, _, blend = spec.partition("+cf")
     sources = "matched" if spec.endswith("m") else "random"
     number = spec[:-1] if spec.endswith("m") else spec
-    return (float(number) if number else None), sources
+    beta, _, alpha = blend.partition("a")
+    return ((float(number) if number else None), sources,
+            (float(beta) if beta else None), (float(alpha) if alpha else None))
 
 
 def score_run(run_dir: str, group: str, device: str, tag: str,
               group_export: bool = False, effect: float | None = None,
-              cells: int | None = 128, sources: str = "random") -> dict[str, float]:
+              cells: int | None = 128, sources: str = "random",
+              closed_form: float | None = None,
+              closed_form_alpha: float | None = None) -> dict[str, float]:
     block = group if group_export else None
     soft = os.path.join(celleval_dir("soft", None, True, cells, None, block, effect,
-                                     sources), tag)
+                                     sources, closed_form, closed_form_alpha), tag)
     sample = os.path.join(celleval_dir("sample", None, True, cells, None, block, effect,
-                                       sources), tag)
+                                       sources, closed_form, closed_form_alpha), tag)
     soft_values = celleval_means(run_dir, "soft", group, None, True, soft) or {}
     sample_values = celleval_means(run_dir, "sample", group, None, True, sample) or {}
     row = {"L2": compute_l2(run_dir, device, 0, "soft", 1000, group, None, "beta", True,
-                            effect, sources)}
+                            effect, sources, closed_form, closed_form_alpha)}
     for name, key, _ in COLUMNS[1:]:
         source = sample_values if name == "DE" else soft_values
         row[name] = float(source[key]) if key in source else float("nan")
@@ -77,7 +85,9 @@ def main() -> None:
                              "under eval.effect_scale S (run_celleval.py --effect-scale S), "
                              "so a run and its rescaled reading sit side by side. A trailing "
                              "m (NAME:m, NAME:1.25m) reads the matched-source export "
-                             "(run_celleval.py --sources matched)")
+                             "(run_celleval.py --sources matched), and '+cfB' after it the "
+                             "closed-form blend B (NAME:1.2m+cf0.75; run_celleval.py "
+                             "--closed-form)")
     parser.add_argument("--group", default="double", choices=["double", "single", "all"])
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--results-tag", default="ce0542")
@@ -93,21 +103,22 @@ def main() -> None:
     arms = []
     for spec in args.arms:
         name, _, pattern = spec.partition("=")
-        effect, sources = reading(name)
+        effect, sources, closed_form, closed_form_alpha = reading(name)
         # a finished run, or a seed ensemble of finished runs (src/eval/ensemble.py)
         runs = sorted(r for r in glob.glob(pattern.strip("'\""))
                       if os.path.exists(os.path.join(r, "checkpoint.pt"))
                       or os.path.exists(os.path.join(r, "ensemble.json")))
         if not runs:
             raise SystemExit(f"{name}: no finished run matches {pattern}")
-        arms.append((name, runs, effect, sources))
+        arms.append((name, runs, (effect, sources, closed_form, closed_form_alpha)))
 
     means = {}
-    for name, runs, effect, sources in arms:
+    for name, runs, (effect, sources, closed_form, closed_form_alpha) in arms:
         rows = []
         for run in runs:
             row = score_run(run, args.group, args.device, args.results_tag,
-                            args.group_export, effect, args.pred_cells or None, sources)
+                            args.group_export, effect, args.pred_cells or None, sources,
+                            closed_form, closed_form_alpha)
             missing = [c for c, v in row.items() if not np.isfinite(v)]
             if missing:
                 hint = ("  (scored with --profile minimal? rescore it with --score-only "
@@ -124,19 +135,21 @@ def main() -> None:
         return " ".join(format(values[c], f"{sign}9.5f" if c in ("MSE", "MAE") else f"{sign}9.4f")
                         for c, _, _ in COLUMNS)
 
-    header = f"{'arm':8s} {'runs':>4s} " + " ".join(f"{c:>9s}" for c, _, _ in COLUMNS)
+    width = max(8, *(len(name) for name, *_ in arms))
+    header = f"{'arm':{width}s} {'runs':>4s} " + " ".join(f"{c:>9s}" for c, _, _ in COLUMNS)
     print(header + "   better")
     print("-" * (len(header) + 9))
     reference = means[arms[0][0]][0]
     for name, *_ in arms:
         values, count, per_run = means[name]
-        print(f"{name:8s} {count:4d} " + cells(values))
+        print(f"{name:{width}s} {count:4d} " + cells(values))
         if name != arms[0][0]:
             better = sum(1 for c, _, high in COLUMNS
                          if np.isfinite(values[c]) and np.isfinite(reference[c])
                          and values[c] != reference[c] and (values[c] > reference[c]) == high)
             difference = {c: values[c] - reference[c] for c, _, _ in COLUMNS}
-            print(f"{'  diff':8s} {'':4s} " + cells(difference, signed=True) + f"   {better}/6")
+            print(f"{'  diff':{width}s} {'':4s} " + cells(difference, signed=True)
+                  + f"   {better}/6")
         if args.per_run:
             for run, row in per_run:
                 # The part after the arm's prefix: s0, or f3_s0.

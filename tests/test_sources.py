@@ -124,10 +124,12 @@ def test_the_folder_name_changes_only_for_matched():
 
 def test_arm_table_reads_the_label():
     from arm_table import reading
-    assert reading("V") == (None, "random")
-    assert reading("V:1.25") == (1.25, "random")
-    assert reading("V:m") == (None, "matched")
-    assert reading("V:1.25m") == (1.25, "matched")
+    assert reading("V") == (None, "random", None, None)
+    assert reading("V:1.25") == (1.25, "random", None, None)
+    assert reading("V:m") == (None, "matched", None, None)
+    assert reading("V:1.25m") == (1.25, "matched", None, None)
+    assert reading("Vens:1.2m+cf0.75") == (1.2, "matched", 0.75, None)
+    assert reading("Vens:m+cf0.5a0.3") == (None, "matched", 0.5, 0.3)
 
 
 def test_the_queue_rescores_under_matched_into_its_own_marker():

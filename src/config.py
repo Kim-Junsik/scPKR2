@@ -138,6 +138,17 @@ DEFAULTS: dict[str, Any] = {
         # from the control mean. Reads control cells only. Inference only: a run is
         # rescored under it without retraining (run_celleval.py --sources matched).
         "source_cells": "random",
+        # The CLOSED-FORM BLEND beta, applied at inference only (src/eval/closed_form.py).
+        # Every predicted cell's mean becomes x + s [(1 - beta) (mu - x) + beta C_S], C_S
+        # the evidence-weighted ridge's effect of the condition, fitted on the training
+        # conditions alone; s is effect_scale. 0 is the model as trained. A condition with
+        # a perturbation that occurs in no training condition keeps beta = 0: the ridge has
+        # no estimate for it, the model's knowledge embedding does. load_run attaches the
+        # ridge; training never reads either key.
+        "closed_form": 0.0,
+        # The ridge strength of that fit. null = the leave-one-condition-out choice of
+        # src/train/virtual.py over the training conditions.
+        "closed_form_alpha": None,
         # The per-condition calibration, s = clip(c ||r||^-p, 0, s_max), applied at
         # inference over the condition's own mean residual. p = 0 reduces it to a constant
         # scale and p = 1 makes the CORRECTION MAGNITUDE constant, keeping only the

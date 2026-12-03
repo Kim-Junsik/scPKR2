@@ -132,7 +132,9 @@ def compute_l2(run_dir: str, device: str, n_cells: int, gate: str | None = None,
                infer_top_gene: int | None = None, group: str = "double",
                calibration: str | None = None,
                realisation: str = "beta", bounded: bool = False,
-               effect_scale: float | None = None, sources: str | None = None) -> float:
+               effect_scale: float | None = None, sources: str | None = None,
+               closed_form: float | None = None,
+               closed_form_alpha: float | None = None) -> float:
     """Eq. (15) over the fold's test doubles - the same conditions resid_R2 uses.
 
     `infer_top_gene` restricts the gene space to the subset scDFM scores on, which
@@ -155,6 +157,11 @@ def compute_l2(run_dir: str, device: str, n_cells: int, gate: str | None = None,
     if sources and sources != "random":
         # The same eval.source_cells run_celleval.py --sources exported with.
         overrides["source_cells"] = sources
+    if closed_form:
+        # The same eval.closed_form run_celleval.py --closed-form exported with.
+        overrides["closed_form"] = float(closed_form)
+        if closed_form_alpha is not None:
+            overrides["closed_form_alpha"] = float(closed_form_alpha)
     config, data, stats, fold, model = load_run(run_dir, device, gate,
                                                 eval_overrides=overrides)
     rng = np.random.default_rng(config["eval"]["seed"])

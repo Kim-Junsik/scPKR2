@@ -42,15 +42,20 @@ from torch import nn
 
 
 def rescale_effect(params: dict, x: torch.Tensor, scale: float,
-                   bound_mean: bool) -> dict:
-    """The same prediction with its change from the control cell multiplied by `scale`.
+                   bound_mean: bool, shift: torch.Tensor | None = None) -> dict:
+    """The same prediction with its change from the control cell multiplied by `scale`,
+    plus `shift` ([G], the same for every cell) when given.
 
-    mean -> x + scale (mean - x), clipped at 0, and at the ceiling when the model bounds
-    its mean. q and the magnitude are then rebuilt the way assemble_output builds them, so
-    q still covers mean / ceiling and every gate realises a cell whose mean is the new one.
+    mean -> x + scale (mean - x) + shift, clipped at 0, and at the ceiling when the model
+    bounds its mean. q and the magnitude are then rebuilt the way assemble_output builds
+    them, so q still covers mean / ceiling and every gate realises a cell whose mean is the
+    new one.
     """
     ceiling = params["ceiling"]
-    mean = (x + scale * (params["mean"] - x)).clamp(min=0.0)
+    mean = x + scale * (params["mean"] - x)
+    if shift is not None:
+        mean = mean + shift
+    mean = mean.clamp(min=0.0)
     if bound_mean:
         mean = torch.minimum(mean, ceiling)
     q = torch.maximum(params["q"], (mean / ceiling).clamp(max=1.0 - 1e-6))
