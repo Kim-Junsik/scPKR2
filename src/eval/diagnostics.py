@@ -195,7 +195,26 @@ def load_run(run_dir: str, device: str = "cpu", gate: str | None = None,
 
     The returned data and stats are SHARED between calls. Nothing here writes to them,
     but a caller that wants to mutate them must copy first.
+
+    A folder holding ensemble.json instead of a checkpoint is a seed ensemble
+    (src/eval/ensemble.py): every member is loaded with the same gate and overrides, they
+    must share split and data, and the model returned predicts their combination.
     """
+    from .ensemble import EnsembleModel, is_ensemble, members_of
+
+    if is_ensemble(run_dir):
+        loaded = [load_run(m, device, gate, checkpoint_name, eval_overrides)
+                  for m in members_of(run_dir)]
+        config = loaded[0][0]
+        for other in loaded[1:]:
+            if (other[0]["split"] != config["split"]
+                    or other[0]["data"].get("cache_h5ad") != config["data"].get("cache_h5ad")):
+                raise ValueError(f"{run_dir}: members differ in split or data")
+        _, data, stats, fold, _ = loaded[0]
+        model = EnsembleModel([entry[4] for entry in loaded])
+        model.eval()
+        return config, data, stats, fold, model
+
     checkpoint = torch.load(os.path.join(run_dir, checkpoint_name),
                             map_location=device, weights_only=False)
     config = checkpoint["config"]

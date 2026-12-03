@@ -94,8 +94,10 @@ def main() -> None:
     for spec in args.arms:
         name, _, pattern = spec.partition("=")
         effect, sources = reading(name)
+        # a finished run, or a seed ensemble of finished runs (src/eval/ensemble.py)
         runs = sorted(r for r in glob.glob(pattern.strip("'\""))
-                      if os.path.exists(os.path.join(r, "checkpoint.pt")))
+                      if os.path.exists(os.path.join(r, "checkpoint.pt"))
+                      or os.path.exists(os.path.join(r, "ensemble.json")))
         if not runs:
             raise SystemExit(f"{name}: no finished run matches {pattern}")
         arms.append((name, runs, effect, sources))

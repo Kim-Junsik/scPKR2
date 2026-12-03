@@ -486,6 +486,12 @@ def main() -> None:
         print(f"scoring the existing export in {export_dir}")
     else:
         checkpoint_path = os.path.join(args.run_dir, "checkpoint.pt")
+        from src.eval.ensemble import is_ensemble, members_of
+        if is_ensemble(args.run_dir):
+            # A seed ensemble (src/eval/ensemble.py): load_run combines its members; the
+            # first member's checkpoint says which device the runs were trained on.
+            checkpoint_path = os.path.join(members_of(args.run_dir)[0], "checkpoint.pt")
+            print(f"seed ensemble of {len(members_of(args.run_dir))} runs")
         if not os.path.exists(checkpoint_path):
             raise SystemExit(f"no checkpoint at {checkpoint_path}")
 
