@@ -100,6 +100,9 @@ def training_support(run_dir: str) -> tuple[tuple, dict]:
     from src.data import splits
     from src.data.conventions import ConditionNaming
 
+    if not os.path.exists(os.path.join(run_dir, "checkpoint.pt")):
+        from src.eval.ensemble import members_of  # a seed ensemble: members share the split
+        run_dir = members_of(run_dir)[0]
     config = torch.load(os.path.join(run_dir, "checkpoint.pt"), map_location="cpu",
                         weights_only=False)["config"]
     method, index = config["split"]["method"], int(config["split"]["fold"])
@@ -137,13 +140,23 @@ def main() -> None:
     parser.add_argument("--bound-mean", action="store_true")
     parser.add_argument("--pred-cells", type=int, default=None)
     parser.add_argument("--results-tag", default=None)
+    parser.add_argument("--effect-scale", type=float, default=None,
+                        help="read the export made with run_celleval.py --effect-scale")
+    parser.add_argument("--sources", default="random", choices=["random", "matched"])
+    parser.add_argument("--closed-form", type=float, default=None,
+                        help="read the export made with run_celleval.py --closed-form")
+    parser.add_argument("--closed-form-alpha", type=float, default=None)
     parser.add_argument("--no-table", action="store_true",
                         help="print the per-fold correlations only")
     args = parser.parse_args()
 
-    runs = sorted({r for pattern in args.runs for r in (glob.glob(pattern) or [pattern])})
+    runs = sorted({os.path.abspath(r) for pattern in args.runs
+                   for r in (glob.glob(pattern) or [pattern])})
+    # the runs' configs name split files relative to the repo root
+    os.chdir(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     export_name = celleval_dir(args.gate, None, args.bound_mean, args.pred_cells, None,
-                               args.group if args.group_export else None)
+                               args.group if args.group_export else None, args.effect_scale,
+                               args.sources, args.closed_form, args.closed_form_alpha)
     keep = {"double": lambda t: "+" in t, "single": lambda t: "+" not in t,
             "all": lambda t: True}[args.group]
 
