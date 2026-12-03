@@ -46,6 +46,7 @@ import numpy as np
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)  # src.eval.closed_form for --blend
 
 from run_celleval import celleval_dir  # noqa: E402
 
@@ -119,8 +120,9 @@ def evaluate(d: dict, scale: np.ndarray | None = None) -> dict:
             "s*": float(P[i] @ D[i] / max(P[i] @ P[i], 1e-12)),
             "mse": float(np.mean((Mp[i] - d["Mr"][i]) ** 2)),
             "mae": float(np.mean(np.abs(Mp[i] - d["Mr"][i]))),
-            # cell-eval's pearson_delta: the predicted against the real change from control
-            "pd": float(np.corrcoef(P[i], D[i])[0, 1]),
+            # cell-eval's pearson_delta: the predicted against the real change from control;
+            # 0 (no correlation) for a prediction with no change at all, where it is undefined
+            "pd": pearson(P[i], D[i]),
             "l2": float(np.linalg.norm(Mp[i] - d["Mr"][i])),
             "DS": 1.0 - rank / n,
             "nearest": d["names"][order[0]] if rank > 0 else "",
@@ -128,6 +130,12 @@ def evaluate(d: dict, scale: np.ndarray | None = None) -> dict:
     return {"rows": rows,
             **{k: float(np.mean([r[k] for r in rows.values()]))
                for k in ("mse", "mae", "pd", "l2", "DS")}}
+
+
+def pearson(a: np.ndarray, b: np.ndarray) -> float:
+    if np.std(a) == 0 or np.std(b) == 0:
+        return 0.0
+    return float(np.corrcoef(a, b)[0, 1])
 
 
 def fold_of(run: str) -> str:
@@ -153,6 +161,8 @@ def ensemble(runs: list[tuple[dict, float]]) -> list[tuple[dict, float]]:
             if d["names"] != first["names"] or list(d["genes"]) != list(first["genes"]):
                 raise SystemExit(f"{fold}: seeds disagree on conditions or scored genes")
         merged = {k: first[k] for k in ("names", "labels", "genes")}
+        if "path" in first:
+            merged["path"] = first["path"]  # a member's run folder: its config fixes the fold
         for k in ("Mp", "Mr", "c_pred", "c_real"):
             merged[k] = np.mean([d[k] for d in members], axis=0)
         merged["run"] = f"{fold} ({len(members)} seeds)"
@@ -193,8 +203,74 @@ def our_runs(prefix: str, family: str, block: str, tag: str,
     for run in runs:
         d = load(os.path.join(run, folder, "pred.h5ad"), os.path.join(run, folder, "real.h5ad"))
         d["run"] = os.path.basename(run)
+        d["path"] = run
         out.append((d, scored_ds(os.path.join(run, folder, tag, "results.csv"))))
     return out
+
+
+_CLOSED_FORM: dict[tuple, tuple] = {}
+
+
+def closed_form_effects(d: dict) -> np.ndarray:
+    """[conditions, scored genes]: src/eval/closed_form.EvidenceRidge fitted on the training
+    conditions of d's run - its own cache, split and fold, read from its checkpoint."""
+    import torch
+
+    from src.data import splits
+    from src.eval import baselines
+    from src.eval.closed_form import EvidenceRidge
+    from src.eval.diagnostics import _dataset
+
+    config = torch.load(os.path.join(d["path"], "checkpoint.pt"), map_location="cpu",
+                        weights_only=False)["config"]
+    method = config["split"]["method"]
+    key = (config["data"]["cache_h5ad"], method, config["split"]["fold"],
+           config["split"].get("source"), config["split"].get("validation_fold"))
+    if key not in _CLOSED_FORM:
+        data, stats = _dataset(config)
+        fold = splits.folds(config, method)[config["split"]["fold"]]
+        ridge = EvidenceRidge(stats, baselines.training_conditions(stats, fold, method))
+        by_key = {key_of: c for c in stats.mean for key_of in [key_fn(c)]}
+        _CLOSED_FORM[key] = (ridge, by_key, {g: i for i, g in enumerate(data.gene_names)})
+    ridge, by_key, gene_index = _CLOSED_FORM[key]
+    columns = [gene_index[g] for g in d["genes"]]
+    return np.stack([ridge.effect(by_key[name])[columns] for name in d["names"]])
+
+
+def key_fn(condition: str) -> str:
+    return key(condition)
+
+
+def blend_sweep(groups: list[list[tuple[dict, float]]], betas: list[float],
+                scales: list[float]) -> None:
+    """Every prediction becomes c + a [(1 - beta) P + beta C], clipped at 0: P the model's
+    effect, C the closed-form one. beta = 0, a = 1 is the model as scored."""
+    for runs in groups:
+        for d, _ in runs:
+            d["C"] = closed_form_effects(d)
+    print("\n=== blend with the closed-form evidence ridge: c + a [(1-beta) P + beta C] ===")
+    results = {}
+    for beta in betas:
+        for a in scales:
+            per_family = []
+            for runs in groups:
+                scored = []
+                for d, _ in runs:
+                    P = d["Mp"] - d["c_pred"]
+                    mixed = {**d, "Mp": np.maximum(d["c_pred"] + a * ((1 - beta) * P
+                                                                     + beta * d["C"]), 0.0)}
+                    scored.append(evaluate(mixed))
+                per_family.append({k: np.mean([e[k] for e in scored])
+                                   for k in ("mse", "mae", "pd", "l2", "DS")})
+            results[(beta, a)] = {k: float(np.mean([f[k] for f in per_family]))
+                                  for k in ("mse", "mae", "pd", "l2", "DS")}
+    for metric, fmt in (("mse", "{:>9.5f}"), ("mae", "{:>9.5f}"), ("pd", "{:>9.4f}"),
+                        ("DS", "{:>9.4f}"), ("l2", "{:>9.4f}")):
+        print(f"\n  {metric} (rows beta, columns a)")
+        print("  " + f"{'beta':>6}" + "".join(f"{a:>9.2f}" for a in scales))
+        for beta in betas:
+            print("  " + f"{beta:>6.2f}" + "".join(fmt.format(results[(beta, a)][metric])
+                                                   for a in scales))
 
 
 def scored_ds(path: str) -> float:
@@ -348,6 +424,10 @@ def main() -> None:
                              "shared factor, the form eval.effect_scale implements")
     parser.add_argument("--sources", default="random", choices=["random", "matched"],
                         help="read our matched-source export (run_celleval.py --sources matched)")
+    parser.add_argument("--blend", nargs="*", type=float, default=None, metavar="BETA",
+                        help="mix every prediction with the closed-form evidence ridge "
+                             "(src/eval/closed_form.py) at these betas, for each --a scale "
+                             "(default betas 0 0.25 0.5 0.75 1)")
     parser.add_argument("--ensemble", action="store_true",
                         help="average each fold's seeds into one prediction (exact for "
                              "--sources matched): prints single runs against the fold "
@@ -372,6 +452,8 @@ def main() -> None:
             groups.append(fold_runs)
             continue
         groups.append(runs)
+        if args.blend is not None:
+            continue
         if args.scdfm:
             d, scored, chosen = scdfm_run(args.scdfm, family, block, args.iteration)
             theirs.append(d)
@@ -379,6 +461,9 @@ def main() -> None:
                 table(family, block, runs, (d, scored), chosen, args.ours)
         elif not args.sweep:
             ours_table(family, block, runs, args.ours)
+    if args.blend is not None:
+        blend_sweep(groups, args.blend or [0.0, 0.25, 0.5, 0.75, 1.0], args.a or [1.0])
+        return
     if args.sweep:
         for runs, family in zip(groups, args.families):
             for d, scored in runs:
