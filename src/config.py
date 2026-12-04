@@ -281,6 +281,12 @@ DEFAULTS: dict[str, Any] = {
         "generator_linear": False,               # True  = arm C, dp = B p, no exponential
         "generator_explicit_interaction": False,  # True  = arm F, a learned weight on
         #                                           the anticommutator beyond exp's own
+        # The dominance gate, models/generator.py: B_S = sum_a w_a A_a, w_a = exp(-sum of
+        # the OTHER members' d_b), d_b = delta + m_b, one learned number per perturbation
+        # and one shared. A member of a combination can be switched off by a dominant
+        # partner (ComboSciPlex's Panobinostat), and doubles can be sub-additive
+        # (Norman). Zero at the start, so the plain sum; singles are never changed.
+        "generator_dominance": False,
         # docs/DESIGN_GRAPH.md: which pairs of coordinates a generator may couple.
         #   none         every pair - stage 2 as measured in FINDINGS 21
         #   kegg         pathways sharing >= generator_mask_min_shared genes, and a

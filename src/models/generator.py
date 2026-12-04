@@ -3,6 +3,7 @@
     p    = [Phi(x); 1]                      the observables and one constant coordinate
     A_a  = U diag(c_a) V + P_a Q_a          one generator per perturbation, last row zero
     B_S  = sum_{a in S} A_a                 simultaneous perturbations superpose
+                                            (w_a A_a under model.generator_dominance)
     dp   = (exp(B_S) - I) p                 exact; one matrix exponential per condition
     u    = W_u dp,   v = v0 + W_v dp        log-gain and turn-on, read out per gene
     mu   = x exp(u) + softplus(v)           the same output form as stage 1
@@ -54,6 +55,11 @@ from .operator import KoopmanOperators
 class GeneratorResponse(nn.Module):
     """A_a -> B_S -> dp -> (u, v, logit_q) -> mu. Same outputs as stage 1's module."""
 
+    # d_b's range. At 6 a partner keeps e^-6 = 0.25 % of its generator, which is off; at
+    # -0.5 it keeps up to e^0.5 = 1.65 times it, so mild synergy can be said but a
+    # combination cannot blow its members up.
+    DOMINANCE_RANGE = (-0.5, 6.0)
+
     def __init__(self, config: dict, observable_dim: int, n_genes: int,
                  n_perturbations: int, detection: torch.Tensor | None = None,
                  dispersion: torch.Tensor | None = None,
@@ -89,6 +95,33 @@ class GeneratorResponse(nn.Module):
         # supplies. ZERO at the start, so this arm begins as the plain model and the
         # comparison is nested rather than between two initialisations.
         self.kappa = nn.Parameter(torch.zeros(())) if explicit else None
+
+        # THE DOMINANCE GATE (model.generator_dominance). B_S = sum_a w_a(S) A_a with
+        #
+        #     w_a(S) = exp(-sum_{b in S, b != a} d_b),   d_b = delta + m_b
+        #
+        # WHY. A plain sum says a combination does what both members do. ComboSciPlex
+        # often does what ONE member does: Panobinostat + Alvespimycin is Panobinostat
+        # alone, while Alvespimycin + Pirarubicin is Alvespimycin. Under the sum the
+        # only way to fit the first is to make Alvespimycin's own generator weak, and
+        # the test conditions that need it - Alvespimycin alone and with SRT2104 - are
+        # where Table 3's MSE and PD are lost (predicted changes at cosine 0.26 and 0.16
+        # with the real ones). With the gate, a large d_Panobinostat
+        # switches its partner off in that combination, and A_Alvespimycin is free to be
+        # what Alvespimycin does. Norman's doubles are sub-additive on average; the
+        # shared delta is that, learned, where the ridge V once supplied it.
+        #
+        # WHAT IT KEEPS. A single has no partner, so w = 1: every single is exactly what
+        # it was. Both parameters start at zero, so w = 1 everywhere and the untrained
+        # model is the plain sum - the comparison is nested, as kappa's is. It is one
+        # number per perturbation and one shared, never one per pair (G4), so a test
+        # combination of two seen drugs has its weights from what each drug did in
+        # training; a drug never trained in a combination keeps m = 0.
+        self.dominance = None
+        self.dominance_shared = None
+        if bool(cfg.get("generator_dominance", False)):
+            self.dominance = nn.Parameter(torch.zeros(int(n_perturbations)))
+            self.dominance_shared = nn.Parameter(torch.zeros(()))
 
         mask = torch.ones(self.dim, self.dim)
         if self.constant:
@@ -254,7 +287,13 @@ class GeneratorResponse(nn.Module):
         device, dtype = self.row_mask.device, self.row_mask.dtype
         if not perturbations:
             return torch.zeros(self.dim, self.dim, device=device, dtype=dtype)
-        generators = [self.generator(pert) for pert in sorted(perturbations)]
+        ordered = sorted(perturbations)
+        generators = [self.generator(pert) for pert in ordered]
+        if self.dominance is not None and len(ordered) > 1:
+            weights = self.composition_weights(ordered)
+            # kappa's anticommutator below is formed from the weighted generators, so a
+            # member switched off takes its interaction with it.
+            generators = [weights[i] * g for i, g in enumerate(generators)]
         total = generators[0]
         for generator in generators[1:]:
             total = total + generator
@@ -264,6 +303,17 @@ class GeneratorResponse(nn.Module):
                     a, b = generators[i], generators[j]
                     total = total + self.kappa * (a @ b + b @ a)
         return total
+
+    def composition_weights(self, perturbations: list[int]) -> torch.Tensor:
+        """w_a(S) for the members of S in sorted order, [|S|]. All ones without the gate
+        and for a single."""
+        device, dtype = self.row_mask.device, self.row_mask.dtype
+        ordered = sorted(perturbations)
+        if self.dominance is None or len(ordered) < 2:
+            return torch.ones(len(ordered), device=device, dtype=dtype)
+        index = torch.as_tensor(ordered, dtype=torch.long, device=device)
+        d = (self.dominance_shared + self.dominance[index]).clamp(*self.DOMINANCE_RANGE)
+        return torch.exp(-(d.sum() - d))
 
     def displacement(self, phi: torch.Tensor,
                      perturbations: list[int]) -> torch.Tensor:
@@ -332,4 +382,9 @@ class GeneratorResponse(nn.Module):
             text += f"  offgraph {share:.3f}"
         if self.kappa is not None:
             text += f"  kappa {float(self.kappa):+.4f}"
+        if self.dominance is not None:
+            with torch.no_grad():
+                weights = self.composition_weights(perturbations)
+            text += (f"  delta {float(self.dominance_shared):+.3f}  w "
+                     + "/".join(f"{float(w):.2f}" for w in weights))
         return text
