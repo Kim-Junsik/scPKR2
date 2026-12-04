@@ -225,3 +225,19 @@ def test_the_validation_queue_adds_the_cic_reading_and_its_row():
     assert ".val_scored_single_sample_e1p2_m_cic" in lines
     compare = "\n".join(vq.compare_lines("v0", jobs))
     assert "base:1.2m+cic='results/runs/v0_base_t2v_s*'" in compare
+
+
+def test_de_rank_reads_the_cic_export_when_asked(tmp_path, monkeypatch, capsys):
+    import de_rank
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setattr(sys, "argv", ["de_rank.py", str(run), "--group", "single",
+                                      "--group-export", "--gate", "sample", "--bound-mean",
+                                      "--pred-cells", "128", "--results-tag", "ce0542",
+                                      "--effect-scale", "1.2", "--sources", "matched",
+                                      "--cic", "--no-table"])
+    try:
+        de_rank.main()
+    except SystemExit:
+        pass
+    assert "celleval_sample_bounded_e1p2_cic_m_n128_single" in capsys.readouterr().out

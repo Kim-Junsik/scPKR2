@@ -2,6 +2,7 @@
 
     python scripts/de_rank.py results/runs/nEfm_comb_f*_s* --group single --group-export --gate soft --bound-mean --pred-cells 128 --results-tag ce0542
     python scripts/de_rank.py results/runs/nEfm_f*_s* --group double --gate soft --bound-mean --pred-cells 128 --results-tag ce0542
+    python scripts/de_rank.py results/runs/nEp0fmens_comb_f* --group single --group-export --gate sample --bound-mean --pred-cells 128 --results-tag ce0542 --effect-scale 1.2 --sources matched --cic
 
 WHAT THE COLUMN IS. cell-eval's de_spearman_sig (FINDINGS 16): for every perturbation in
 the scored file, count the genes pdex calls significant against the control (Wilcoxon,
@@ -146,6 +147,8 @@ def main() -> None:
     parser.add_argument("--closed-form", type=float, default=None,
                         help="read the export made with run_celleval.py --closed-form")
     parser.add_argument("--closed-form-alpha", type=float, default=None)
+    parser.add_argument("--cic", action="store_true",
+                        help="read the export made with run_celleval.py --cic")
     parser.add_argument("--no-table", action="store_true",
                         help="print the per-fold correlations only")
     args = parser.parse_args()
@@ -156,7 +159,8 @@ def main() -> None:
     os.chdir(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     export_name = celleval_dir(args.gate, None, args.bound_mean, args.pred_cells, None,
                                args.group if args.group_export else None, args.effect_scale,
-                               args.sources, args.closed_form, args.closed_form_alpha)
+                               args.sources, args.closed_form, args.closed_form_alpha,
+                               args.cic)
     keep = {"double": lambda t: "+" in t, "single": lambda t: "+" not in t,
             "all": lambda t: True}[args.group]
 
