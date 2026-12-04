@@ -300,7 +300,8 @@ def celleval_dir(gate: str | None, variant: str | None,
                  baseline: str | None = None, group: str | None = None,
                  effect: float | None = None, sources: str | None = None,
                  closed_form: float | None = None,
-                 closed_form_alpha: float | None = None) -> str:
+                 closed_form_alpha: float | None = None,
+                 cic: bool = False) -> str:
     """The export folder for one (gate, variant) reading of a checkpoint.
 
     scripts/paper_table.py imports THIS function rather than rebuilding the name,
@@ -332,6 +333,10 @@ def celleval_dir(gate: str | None, variant: str | None,
         if closed_form_alpha is not None:
             tag += f"a{float(closed_form_alpha):g}"
         name = name + tag.replace(".", "p")
+    # The changes-in-changes realisation (eval.cic, src/eval/cic.py) holds other predicted
+    # cells than the head's own draw.
+    if cic:
+        name = f"{name}_cic"
     # A reference prediction has no gate, so it does not carry one in its name.
     if baseline:
         name = f"celleval_baseline_{baseline}"
@@ -445,6 +450,11 @@ def main() -> None:
                              "matched = the same representative cells for every condition, "
                              "chosen from the control cells alone (src/eval/sources.py). "
                              "Goes in the folder name")
+    parser.add_argument("--cic", action="store_true",
+                        help="eval.cic (src/eval/cic.py): move each control cell by the "
+                             "model's own change, its no-perturbation draw to its condition "
+                             "draw rank for rank, so a gene the model leaves alone keeps "
+                             "the measured value. --gate sample only.")
     parser.add_argument("--shm-dir", default=None,
                         help="where pdex's shared matrix is kept as a file while "
                              "scoring (default: the results folder); 'dev' keeps "
@@ -472,6 +482,12 @@ def main() -> None:
     if args.sources != "random":
         calibration = dict(calibration or {})
         calibration["source_cells"] = args.sources
+    if args.cic:
+        if args.gate != "sample" or args.baseline:
+            raise SystemExit("--cic realises the sample gate of a model: it needs "
+                             "--gate sample and no --baseline")
+        calibration = dict(calibration or {})
+        calibration["cic"] = True
     if args.closed_form:
         calibration = dict(calibration or {})
         calibration["closed_form"] = float(args.closed_form)
@@ -485,7 +501,7 @@ def main() -> None:
     out_dir = os.path.join(args.run_dir, celleval_dir(
         args.gate, args.calibration, args.bound_mean, args.pred_cells, args.baseline,
         args.group, args.effect_scale, args.sources, args.closed_form,
-        args.closed_form_alpha))
+        args.closed_form_alpha, args.cic))
     export_dir = out_dir
     if args.results_tag:
         # Scores from a second cell-eval version go BESIDE the export, not over the

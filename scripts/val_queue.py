@@ -195,14 +195,18 @@ def queue_lines(jobs: list[dict], gpu: int, slot: str, first: bool,
         if job.get("sources", "random") != "random":
             scaled += f" --sources {job['sources']}"
             suffix += "_m"
+        # --cic adds the sample gate once more under the changes-in-changes realisation
+        # (run_celleval.py --cic), so the plain and the coupled DE sit side by side.
+        readings = [("soft", ""), ("sample", "")] + (
+            [("sample", " --cic")] if job.get("cic") else [])
         for block in job["blocks"]:
-            for gate in ("soft", "sample"):
-                marker = f"{run}/.val_scored_{block}_{gate}{suffix}"
+            for gate, extra in readings:
+                marker = f"{run}/.val_scored_{block}_{gate}{suffix}{'_cic' if extra else ''}"
                 lines += [f'if [ ! -f "{marker}" ]; then',
                           f'  CUDA_VISIBLE_DEVICES={gpu} python scripts/run_celleval.py {run} '
                           f'--gate {gate} --bound-mean --infer-top-gene 1000 {predict}'
                           f'--results-tag ce0542 --profile full --celleval-python "$CELLEVAL_PY" '
-                          f'--threads "$THREADS" --group {block}{scaled}',
+                          f'--threads "$THREADS" --group {block}{scaled}{extra}',
                           f'  touch "{marker}"',
                           "fi"]
         lines += [""]
@@ -234,7 +238,10 @@ def compare_lines(name: str, jobs: list[dict]) -> list[str]:
         reading = (f"{effect:g}" if effect else "") + ("m" if matched else "")
         labels = [(arm, "") for arm in arms] + (
             [(arm, f":{reading}") for arm in arms] if reading else [])
-        globs = " ".join(f"{arm}{scale}='results/runs/{name}_{arm}_{family}_s*'"
+        # and under --cic each arm again, DE read from the changes-in-changes export
+        if any(job["family"] == family and job.get("cic") for job in jobs):
+            labels += [(arm, f":{reading}+cic") for arm in arms]
+        globs =" ".join(f"{arm}{scale}='results/runs/{name}_{arm}_{family}_s*'"
                          for arm, scale in labels)
         cells = jobs[0].get("pred_cells", 128)
         counted = "" if cells == 128 else f" --pred-cells {cells}"
@@ -296,6 +303,10 @@ def main() -> None:
                         help="eval.source_cells when scoring: matched rescores the runs of "
                              "--name transporting the same representative control cells for "
                              "every condition (src/eval/sources.py). Needs --out")
+    parser.add_argument("--cic", action="store_true",
+                        help="also score the sample gate under the changes-in-changes "
+                             "realisation (run_celleval.py --cic, src/eval/cic.py); compare.sh "
+                             "adds each arm with DE read from it. Needs --out")
     parser.add_argument("--slots", type=int, default=2,
                         help="queues per GPU. One run uses a few GB, so several fit in 46 GB; "
                              "cell-eval scoring is CPU-bound, so THREADS x queues should not "
@@ -332,6 +343,8 @@ def main() -> None:
         raise SystemExit("--pred-cells needs --out: its queues would replace the training ones")
     if args.sources != "random" and out == args.name:
         raise SystemExit("--sources needs --out: its queues would replace the training ones")
+    if args.cic and out == args.name:
+        raise SystemExit("--cic needs --out: its queues would replace the training ones")
     if not NAME.match(out):
         raise SystemExit(f"--out must be letters and digits only, got {out!r}")
 
@@ -340,6 +353,7 @@ def main() -> None:
         job["effect"] = effects.get(job["table"])
         job["pred_cells"] = args.pred_cells
         job["sources"] = args.sources
+        job["cic"] = args.cic
     out_dir = os.path.join("results", "val", out)
     paths = write(args.name, jobs, queues, out_dir)
     print(f"{len(jobs)} runs over {len(queues)} queues -> {out_dir}")

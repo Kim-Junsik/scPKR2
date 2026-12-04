@@ -193,6 +193,15 @@ DEFAULTS: dict[str, Any] = {
         # 15. clamped_gaussian is what training's likelihood assumes and biases the mean
         # upward; it exists to reproduce v2's number and for nothing else.
         "realisation": "beta",
+        # Changes-in-changes realisation of the sample gate (src/eval/cic.py). false is
+        # the head's draw as it is. true moves each control cell by the model's own
+        # change, its no-perturbation draw to its condition draw rank for rank, so a gene
+        # the model leaves alone keeps the control cell's measured value. Sample gate
+        # only; the mean and every soft-gate column are untouched. Inference only:
+        # run_celleval.py --cic.
+        "cic": False,
+        # Sampled realisations per control cell behind each of the two distributions.
+        "cic_draws": 8,
         # None follows the run's own model.bound_mean. True or False forces it when a
         # run is SCORED, which is how a checkpoint trained without the bound can be
         # evaluated and exported with it.

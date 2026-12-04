@@ -57,16 +57,25 @@ def reading(name: str) -> tuple[float | None, str, float | None, float | None]:
             (float(beta) if beta else None), (float(alpha) if alpha else None))
 
 
+def strip_cic(name: str) -> tuple[str, bool]:
+    """'baseens:1.2m+cic' -> ('baseens:1.2m', True): '+cic' reads the DE column, the one
+    read off the sample gate, from the changes-in-changes export (run_celleval.py --cic,
+    src/eval/cic.py). The other five are soft-gate columns and do not change."""
+    if name.endswith("+cic"):
+        return name[:-len("+cic")], True
+    return name, False
+
+
 def score_run(run_dir: str, group: str, device: str, tag: str,
               group_export: bool = False, effect: float | None = None,
               cells: int | None = 128, sources: str = "random",
               closed_form: float | None = None,
-              closed_form_alpha: float | None = None) -> dict[str, float]:
+              closed_form_alpha: float | None = None, cic: bool = False) -> dict[str, float]:
     block = group if group_export else None
     soft = os.path.join(celleval_dir("soft", None, True, cells, None, block, effect,
                                      sources, closed_form, closed_form_alpha), tag)
     sample = os.path.join(celleval_dir("sample", None, True, cells, None, block, effect,
-                                       sources, closed_form, closed_form_alpha), tag)
+                                       sources, closed_form, closed_form_alpha, cic), tag)
     soft_values = celleval_means(run_dir, "soft", group, None, True, soft) or {}
     sample_values = celleval_means(run_dir, "sample", group, None, True, sample) or {}
     row = {"L2": compute_l2(run_dir, device, 0, "soft", 1000, group, None, "beta", True,
@@ -87,7 +96,8 @@ def main() -> None:
                              "m (NAME:m, NAME:1.25m) reads the matched-source export "
                              "(run_celleval.py --sources matched), and '+cfB' after it the "
                              "closed-form blend B (NAME:1.2m+cf0.75; run_celleval.py "
-                             "--closed-form)")
+                             "--closed-form). A final '+cic' reads DE from the "
+                             "changes-in-changes export (run_celleval.py --cic)")
     parser.add_argument("--group", default="double", choices=["double", "single", "all"])
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--results-tag", default="ce0542")
@@ -103,22 +113,23 @@ def main() -> None:
     arms = []
     for spec in args.arms:
         name, _, pattern = spec.partition("=")
-        effect, sources, closed_form, closed_form_alpha = reading(name)
+        base, cic = strip_cic(name)
+        effect, sources, closed_form, closed_form_alpha = reading(base)
         # a finished run, or a seed ensemble of finished runs (src/eval/ensemble.py)
         runs = sorted(r for r in glob.glob(pattern.strip("'\""))
                       if os.path.exists(os.path.join(r, "checkpoint.pt"))
                       or os.path.exists(os.path.join(r, "ensemble.json")))
         if not runs:
             raise SystemExit(f"{name}: no finished run matches {pattern}")
-        arms.append((name, runs, (effect, sources, closed_form, closed_form_alpha)))
+        arms.append((name, runs, (effect, sources, closed_form, closed_form_alpha, cic)))
 
     means = {}
-    for name, runs, (effect, sources, closed_form, closed_form_alpha) in arms:
+    for name, runs, (effect, sources, closed_form, closed_form_alpha, cic) in arms:
         rows = []
         for run in runs:
             row = score_run(run, args.group, args.device, args.results_tag,
                             args.group_export, effect, args.pred_cells or None, sources,
-                            closed_form, closed_form_alpha)
+                            closed_form, closed_form_alpha, cic)
             missing = [c for c, v in row.items() if not np.isfinite(v)]
             if missing:
                 hint = ("  (scored with --profile minimal? rescore it with --score-only "

@@ -18,6 +18,8 @@ import numpy as np
 import anndata as ad
 import pandas as pd
 
+from ..data.dataset import condition_genes
+from .cic import coupled_prediction
 from .predict import predict_cells
 from .sources import Sources
 
@@ -58,6 +60,10 @@ def build_pair(model, data, fold: dict, config: dict,
                           size=min(max_cells, control_cells.shape[0]), replace=False)
         control_cells = control_cells[keep]
     sources = Sources(control_cells, config, rng)
+    # eval.cic (src/eval/cic.py). Its random numbers come from a generator of its own, so
+    # the real side's subsampling draws what it drew without it.
+    cic = bool(config["eval"].get("cic", False))
+    cic_rng = np.random.default_rng([int(config["eval"].get("seed", 0)), 1])
 
     pred_blocks, pred_labels = [], []
     real_blocks, real_labels = [], []
@@ -97,6 +103,11 @@ def build_pair(model, data, fold: dict, config: dict,
             predicted = predictor(control_cells[pick], condition)
             if predicted is None:
                 continue
+        elif cic:
+            predicted = coupled_prediction(
+                model, control_cells[pick],
+                [data.pert_index[g] for g in condition_genes(condition, data.naming)],
+                device, int(config["eval"].get("cic_draws", 8)), cic_rng)
         else:
             predicted = predict_cells(model, control_cells[pick], condition,
                                       data.pert_index, device, data.naming)
