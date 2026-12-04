@@ -215,3 +215,18 @@ def test_the_script_says_so_when_the_gate_is_off(monkeypatch, capsys):
                         lambda run, device: ({}, None, None, {}, build(False)))
     dominance.report("somewhere/base", top=5)
     assert "no dominance gate" in capsys.readouterr().out
+
+
+def test_the_shared_term_can_be_held_at_zero():
+    on = build(True, ["model.generator_dominance_shared=false"])
+    names = {n for n, _ in on.named_parameters()}
+    assert any(n.endswith("modulation.dominance") for n in names)
+    assert not any("dominance_shared" in n for n in names)
+    assert "dominance_shared" not in "".join(on.state_dict())
+    response = on.modulation
+    with torch.no_grad():
+        response.dominance[0] = 2.0
+    assert torch.allclose(response.composition_weights([0, 3]),
+                          torch.tensor([1.0, math.exp(-2.0)]))
+    assert torch.allclose(response.composition_weights([1, 3]), torch.ones(2))
+    assert "delta +0.000" in response.report([1, 3])

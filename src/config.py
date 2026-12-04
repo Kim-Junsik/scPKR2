@@ -287,6 +287,8 @@ DEFAULTS: dict[str, Any] = {
         # partner (ComboSciPlex's Panobinostat), and doubles can be sub-additive
         # (Norman). Zero at the start, so the plain sum; singles are never changed.
         "generator_dominance": False,
+        # Whether delta is learned (True) or held at 0, leaving one m per perturbation.
+        "generator_dominance_shared": True,
         # docs/DESIGN_GRAPH.md: which pairs of coordinates a generator may couple.
         #   none         every pair - stage 2 as measured in FINDINGS 21
         #   kegg         pathways sharing >= generator_mask_min_shared genes, and a

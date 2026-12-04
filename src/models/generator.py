@@ -117,11 +117,21 @@ class GeneratorResponse(nn.Module):
         # number per perturbation and one shared, never one per pair (G4), so a test
         # combination of two seen drugs has its weights from what each drug did in
         # training; a drug never trained in a combination keeps m = 0.
-        self.dominance = None
-        self.dominance_shared = None
-        if bool(cfg.get("generator_dominance", False)):
+        #
+        # THE SHARED delta IS SEPARABLE (model.generator_dominance_shared). It is a prior
+        # that every combination is sub-additive, and where only some drugs mask it learns
+        # a compromise and spreads it to pairs that are additive: on a synthetic world
+        # where one drug of six masks, delta settled at 0.28 and an additive held-out
+        # pair lost 53 %. Off, it is a zero buffer and only the m_b move.
+        if not bool(cfg.get("generator_dominance", False)):
+            self.dominance = None
+            self.dominance_shared = None
+        else:
             self.dominance = nn.Parameter(torch.zeros(int(n_perturbations)))
-            self.dominance_shared = nn.Parameter(torch.zeros(()))
+            if bool(cfg.get("generator_dominance_shared", True)):
+                self.dominance_shared = nn.Parameter(torch.zeros(()))
+            else:
+                self.register_buffer("dominance_shared", torch.zeros(()), persistent=False)
 
         mask = torch.ones(self.dim, self.dim)
         if self.constant:
