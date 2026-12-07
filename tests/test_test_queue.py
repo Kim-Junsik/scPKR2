@@ -76,3 +76,20 @@ def test_compare_reads_the_runs_as_scored_and_as_rescored():
     assert "--group single --group-export" in text
     base_only = "\n".join(tq.compare_lines(jobs(), True))
     assert "V:" not in base_only
+
+
+def test_no_base_trains_the_arm_alone():
+    out = tq.plan({"dom": ["model.generator_dominance=true"]}, {}, ["t1"], QUEUES, base=False)
+    assert {j["arm"] for j in out} == {"dom"} and len(out) == 15
+    assert {j["tag"] for j in out} == {f"nEp0fmdom_f{f}_s{s}" for f in range(5) for s in range(3)}
+    assert all(j["overrides"][-1] == "model.generator_dominance=true" for j in out)
+    with_base = tq.plan({"dom": ["model.generator_dominance=true"]}, {}, ["t1"], QUEUES)
+    assert len(with_base) == 30
+
+
+def test_the_dom_ensembles_are_made_of_the_dom_runs():
+    import ensemble_queue as eq
+
+    out = eq.plan({"t1": "dom"}, 3)
+    assert [j["tag"] for j in out] == [f"nEp0fmdomens_f{f}" for f in range(5)]
+    assert out[0]["members"] == ["nEp0fmdom_f0_s0", "nEp0fmdom_f0_s1", "nEp0fmdom_f0_s2"]

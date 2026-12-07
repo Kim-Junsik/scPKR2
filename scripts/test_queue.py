@@ -3,6 +3,7 @@ the published tables.
 
     python scripts/test_queue.py --out t0 --sources matched --arms V=train.virtual_weight=1 --arms-for V=t1,t3 --gpus 0 1 2 3 --slots 2
     python scripts/test_queue.py --out t1 --sources matched --effect-scale t1=1.2 --gpus 0 1 2 3 --slots 2
+    python scripts/test_queue.py --out d1 --arms dom=model.generator_dominance=true --tables t1 --sources matched --effect-scale t1=1.3 --no-base --gpus 0 1 2 3 --slots 2
 
 base is the final model of 2026-11-06 under its own tags - nEp0fm_f<f>_s<s> (Table 1),
 nEp0fm_comb_f<f>_s<s> (Table 2), cDfmP_s<s> (Table 3) - trained by scripts/final_p0.sh and
@@ -85,14 +86,16 @@ def run_glob(table: str, arm: str) -> str:
 
 
 def plan(arms: dict[str, list[str]], arms_for: dict[str, set[str]], tables: list[str],
-         queues: list[tuple[int, str]]) -> list[dict]:
+         queues: list[tuple[int, str]], base: bool = True) -> list[dict]:
+    """`base` False leaves the final runs out: only the arms train and score, so an arm
+    scored under a reading chosen for it alone does not rescore base under that reading."""
     for label in arms:
         if not vq.NAME.match(label) or label == "base":
             raise ValueError(f"arm names are letters and digits, not 'base': {label!r}")
     jobs = []
     for table in tables:
         blocks = TABLES[table][0]
-        for arm, extra in [("base", []), *arms.items()]:
+        for arm, extra in [("base", [])] * base + [*arms.items()]:
             if arm != "base" and arm in arms_for and table not in arms_for[arm]:
                 continue
             if table == "t3":
@@ -152,6 +155,8 @@ def main() -> None:
     parser.add_argument("--tables", nargs="+", default=list(TABLES), choices=list(TABLES))
     parser.add_argument("--sources", default="random", choices=["random", "matched"])
     parser.add_argument("--effect-scale", nargs="*", default=[], metavar="TABLE=S")
+    parser.add_argument("--no-base", action="store_true",
+                        help="train and score the arms only, not the final runs")
     parser.add_argument("--gpus", nargs="+", type=int, required=True)
     parser.add_argument("--slots", type=int, default=2)
     args = parser.parse_args()
@@ -179,7 +184,9 @@ def main() -> None:
         raise SystemExit("nothing to do: the final runs are already scored this way")
 
     queues = [(gpu, chr(ord("a") + s)) for s in range(args.slots) for gpu in args.gpus]
-    jobs = plan(arms, arms_for, args.tables, queues)
+    if args.no_base and not arms:
+        raise SystemExit("--no-base with no --arms leaves nothing to do")
+    jobs = plan(arms, arms_for, args.tables, queues, base=not args.no_base)
     for job in jobs:
         job["effect"] = effects.get(job["table"])
         job["pred_cells"] = 128
