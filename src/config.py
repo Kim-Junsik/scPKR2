@@ -324,6 +324,14 @@ DEFAULTS: dict[str, Any] = {
         "knowledge_min_score": 700,        # string: combined_score threshold
         "knowledge_esm_dim": 64,           # esm: principal components kept
         "perturbation_dropout": 0.5,       # chosen on the validation split (H0)
+        # src/models/coexpression.py: perturbing gene X represented through X's
+        # neighbours in a co-expression graph of the training cells (scDFM's CRISPR
+        # encoder, with signed weights), c_a gaining M z_a with M at zero. 0 = off, as
+        # every run before; scDFM used k = 30. Needs every perturbation to be a gene.
+        "coexpression_k": 0,
+        "coexpression_dim": 64,
+        "coexpression_layers": 1,          # 1 = the neighbours' embeddings, summed
+        "coexpression_centre": "none",     # none | condition (within-population r)
         "generator_residual": False,
         "generator_residual_penalty": 0.0,  # lambda, chosen on the validation split (H0)
         "embed_dim": 64,

@@ -26,6 +26,8 @@ assets/*.h5ad
 # manifest.json records the retrieval date, which is what keeps this reproducible
 # - KEGG has no version endpoint.
 assets/kegg/
+# co-expression graphs, rebuilt from the cache by src/models/coexpression.py
+assets/coexpression/
 
 # cell-eval's interpreter. It exists because cell-eval's dependency set conflicts
 # with this project's, and it is built on first use by run.sh.

@@ -19,6 +19,7 @@ from ..data.conventions import ConditionNaming
 from ..data.dataset import PerturbationData
 from ..data import splits
 from ..data.knowledge import knowledge_matrix
+from ..models.coexpression import build_encoder
 from ..models.graph import generator_mask
 from ..models.model import PathwayModulation
 from ..models.observables import Observables
@@ -157,23 +158,33 @@ def build_model(config: dict, data, stats, fold: dict, method: str, device: str)
         else:
             graph_mask, graph_summary = None, {"kind": "none"}
     knowledge, knowledge_summary = None, None
+    coexpression, coexpression_summary = None, None
     if config["model"].get("response", "mlp") == "generator":
         knowledge, knowledge_summary = knowledge_matrix(config, data.perturbations)
+        if int(config["model"].get("coexpression_k", 0)) > 0:
+            # The same cells as Phi's standardisation: `rows`, so the same leak surface.
+            coexpression, coexpression_summary = build_encoder(
+                config, data, rows, cells, train_conditions, device)
     model = PathwayModulation(config, observables, data.n_perturbations,
                               detection, dispersion, ceiling, log_ratio,
                               graph_mask=graph_mask, graph_summary=graph_summary,
                               knowledge=knowledge,
-                              knowledge_summary=knowledge_summary).to(device)
-    if knowledge is not None:
+                              knowledge_summary=knowledge_summary,
+                              coexpression=coexpression,
+                              coexpression_summary=coexpression_summary).to(device)
+    operators = getattr(model.modulation, "operators", None)
+    if operators is not None and operators.has_knowledge:
         # Which perturbations training may see - the same train_conditions everything
-        # above was fitted on. An unseen one is predicted from its knowledge alone.
+        # above was fitted on. An unseen one is predicted from its encoders alone.
         seen = torch.zeros(data.n_perturbations, dtype=torch.bool)
         for condition in train_conditions:
             for gene in data.naming.genes(condition):
                 if gene in data.pert_index:
                     seen[data.pert_index[gene]] = True
-        model.modulation.operators.seen.copy_(seen.to(device))
-        knowledge_summary["seen"] = int(seen.sum())
+        operators.seen.copy_(seen.to(device))
+        for summary in (knowledge_summary, coexpression_summary):
+            if summary is not None and summary.get("kind") != "none":
+                summary["seen"] = int(seen.sum())
     model.head.realisation = str(config["eval"].get("realisation", "gamma"))
     forced = config["eval"].get("bound_mean")
     if forced is not None:

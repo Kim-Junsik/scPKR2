@@ -60,7 +60,7 @@ class KoopmanOperators(nn.Module):
     """A_a for every perturbation, and B_S for a set of them."""
 
     def __init__(self, config: dict, n_perturbations: int, dim: int,
-                 knowledge=None):
+                 knowledge=None, coexpression=None):
         super().__init__()
         model_cfg = config["model"]
         shared = int(model_cfg["shared_rank"])
@@ -84,9 +84,17 @@ class KoopmanOperators(nn.Module):
         # it, c_a = c_bar + E k_a + delta_a. Without knowledge the table below is c_a
         # itself, as before; with it the table is delta_a, starting at ZERO, so that
         # with E = 0 every perturbation begins at c_bar = 1 - the same starting point.
-        if knowledge is not None and not shared:
-            raise ValueError("a knowledge encoder needs shared modes (shared_rank > 0): "
-                             "the coefficients it produces are coefficients of those modes")
+        # models/coexpression.py: a second encoder beside the knowledge one, c_a gaining
+        # M z_a with M at ZERO. Either encoder turns the table into delta_a.
+        encoded = knowledge is not None or coexpression is not None
+        if encoded and not shared:
+            raise ValueError("a knowledge or co-expression encoder needs shared modes "
+                             "(shared_rank > 0): the coefficients it produces are "
+                             "coefficients of those modes")
+        if coexpression is not None and coexpression.n_perturbations != n_perturbations:
+            raise ValueError(f"the co-expression encoder has {coexpression.n_perturbations} "
+                             f"perturbations, the operators {n_perturbations}")
+        self.coexpression = coexpression
         if knowledge is None:
             self.register_buffer("knowledge", None)
         else:
@@ -97,6 +105,7 @@ class KoopmanOperators(nn.Module):
             # Persistent: a scored run uses the knowledge it was trained with - the
             # shuffled control's permutation included - not one rebuilt and hoped equal.
             self.register_buffer("knowledge", knowledge.clone(), persistent=True)
+        if encoded:
             # Which perturbations the training data contained; set by build_model. An
             # unseen perturbation never uses its private parameters, which nothing has
             # trained (models/generator.py).
@@ -110,13 +119,17 @@ class KoopmanOperators(nn.Module):
             # in common and the coefficients differentiate from there. U diag(c) V is
             # invariant to U -> kU, c -> c/k, so read A_a as a whole and never U or
             # c_a alone.
-            if self.knowledge is None:
+            if not encoded:
                 self.coefficient = nn.Parameter(torch.ones(n_perturbations, shared))
             else:
                 self.coefficient = nn.Parameter(torch.zeros(n_perturbations, shared))
                 self.coefficient_mean = nn.Parameter(torch.ones(shared))
-                self.knowledge_map = nn.Parameter(
-                    torch.zeros(shared, self.knowledge.shape[1]))
+                if self.knowledge is not None:
+                    self.knowledge_map = nn.Parameter(
+                        torch.zeros(shared, self.knowledge.shape[1]))
+                if coexpression is not None:
+                    self.coexpression_map = nn.Parameter(
+                        torch.zeros(shared, coexpression.dim))
         if private:
             self.private_u = nn.Parameter(
                 torch.randn(n_perturbations, dim, private) * scale)
@@ -137,7 +150,9 @@ class KoopmanOperators(nn.Module):
 
     @property
     def has_knowledge(self) -> bool:
-        return self.knowledge is not None
+        """True with any perturbation encoder - knowledge, co-expression or both: an
+        unseen perturbation then has something to be predicted from."""
+        return self.knowledge is not None or self.coexpression is not None
 
     def matrix(self, pert: int, private: bool = True) -> torch.Tensor:
         """A_a as a dense [K, K].
@@ -152,15 +167,20 @@ class KoopmanOperators(nn.Module):
         and the spectral figure is its eigendecomposition. At K around 450 this is
         200,000 entries and ~10 MFLOP, which is not where this model spends time.
         """
-        if not private and self.knowledge is None:
-            raise ValueError("private=False needs a knowledge encoder")
+        if not private and not self.has_knowledge:
+            raise ValueError("private=False needs a knowledge encoder (or a co-expression "
+                             "one)")
         out = torch.zeros(self.dim, self.dim, device=self.device, dtype=self.dtype)
         if self.shared_rank:
-            if self.knowledge is None:
+            if not self.has_knowledge:
                 coefficient = self.coefficient[pert]
             else:
-                coefficient = (self.coefficient_mean
-                               + self.knowledge_map @ self.knowledge[pert])
+                coefficient = self.coefficient_mean
+                if self.knowledge is not None:
+                    coefficient = coefficient + self.knowledge_map @ self.knowledge[pert]
+                if self.coexpression is not None:
+                    coefficient = (coefficient
+                                   + self.coexpression_map @ self.coexpression(pert))
                 if private:
                     coefficient = coefficient + self.coefficient[pert]
             out = out + (self.basis_u * coefficient) @ self.basis_v

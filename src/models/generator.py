@@ -2,6 +2,8 @@
 
     p    = [Phi(x); 1]                      the observables and one constant coordinate
     A_a  = U diag(c_a) V + P_a Q_a          one generator per perturbation, last row zero
+                                            (c_a gains M z_a, the co-expression encoder,
+                                            under model.coexpression_k: coexpression.py)
     B_S  = sum_{a in S} A_a                 simultaneous perturbations superpose
                                             (w_a A_a under model.generator_dominance)
     dp   = (exp(B_S) - I) p                 exact; one matrix exponential per condition
@@ -65,7 +67,7 @@ class GeneratorResponse(nn.Module):
                  dispersion: torch.Tensor | None = None,
                  ceiling: torch.Tensor | None = None,
                  graph_mask: torch.Tensor | None = None,
-                 knowledge=None):
+                 knowledge=None, coexpression=None):
         super().__init__()
         cfg = config["model"]
         self.n_genes = int(n_genes)
@@ -84,13 +86,13 @@ class GeneratorResponse(nn.Module):
         # own pairwise forms are never used.
         self.operators = KoopmanOperators(
             {"model": {**cfg, "composition": "sum"}}, n_perturbations, self.dim,
-            knowledge=knowledge)
+            knowledge=knowledge, coexpression=coexpression)
         # docs/DESIGN_ENCODER.md 1: the probability, per perturbation per training step,
         # that its private parameters are switched off. Without it they would always be
         # there to fit the data, and the knowledge path - all an unseen perturbation
         # has - would never be asked to stand alone.
         self.dropout = (float(cfg.get("perturbation_dropout", 0.0))
-                        if knowledge is not None else 0.0)
+                        if knowledge is not None or coexpression is not None else 0.0)
         # An explicit weight on the anticommutator, beyond what the exponential already
         # supplies. ZERO at the start, so this arm begins as the plain model and the
         # comparison is nested rather than between two initialisations.

@@ -179,8 +179,9 @@ def main() -> None:
             for g in data.naming.genes(c) if g in data.pert_index}
     log(f"  perturbations with training data: {len(seen)} / {data.n_perturbations}"
         + ("" if len(seen) == data.n_perturbations else
-           ("  <- the rest are predicted from their knowledge alone"
-            if model.knowledge_summary and model.knowledge_summary.get("kind") != "none"
+           ("  <- the rest are predicted from their encoders alone"
+            if (model.knowledge_summary and model.knowledge_summary.get("kind") != "none")
+            or model.coexpression_summary
             else "  <- the rest keep their initial embedding and predict the control")))
 
     log("\n=== the observables (fixed) ===")
@@ -197,6 +198,12 @@ def main() -> None:
         log("\n=== the perturbation encoder's knowledge (fixed, docs/DESIGN_ENCODER.md) ===")
         for key, value in model.knowledge_summary.items():
             log(f"  {key:22s} {value}")
+
+    if model.coexpression_summary:
+        log("\n=== the co-expression encoder's graph (training cells, coexpression.py) ===")
+        for key, value in model.coexpression_summary.items():
+            log(f"  {key:22s} {value:.4f}" if isinstance(value, float)
+                else f"  {key:22s} {value}")
 
     log("\n=== the model ===")
     log(f"  {model.extra_repr()}")

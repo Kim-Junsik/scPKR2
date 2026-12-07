@@ -58,7 +58,8 @@ class PathwayModulation(nn.Module):
                  log_ratio=None,
                  graph_mask: torch.Tensor | None = None,
                  graph_summary: dict | None = None,
-                 knowledge=None, knowledge_summary: dict | None = None):
+                 knowledge=None, knowledge_summary: dict | None = None,
+                 coexpression=None, coexpression_summary: dict | None = None):
         super().__init__()
         self.observables = observables
         self.n_genes = len(observables.gene_names)
@@ -86,11 +87,15 @@ class PathwayModulation(nn.Module):
         # and passed in, because the correlation control reads training control cells.
         self.graph_summary = graph_summary
         self.knowledge_summary = knowledge_summary
+        self.coexpression_summary = coexpression_summary
         if self.response == "generator":
             self.modulation = GeneratorResponse(
                 config, self.coordinate_dim, self.n_genes, n_perturbations,
                 detection=detection, dispersion=dispersion, ceiling=ceiling,
-                graph_mask=graph_mask, knowledge=knowledge)
+                graph_mask=graph_mask, knowledge=knowledge, coexpression=coexpression)
+        elif coexpression is not None or int(config["model"].get("coexpression_k", 0)):
+            raise ValueError("model.coexpression_k builds generators, and "
+                             f"model.response={self.response!r} has none")
         elif str(config["model"].get("perturbation_knowledge", "none")) != "none":
             raise ValueError("model.perturbation_knowledge builds generators, and "
                              f"model.response={self.response!r} has none")
