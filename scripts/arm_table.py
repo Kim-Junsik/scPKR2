@@ -17,7 +17,9 @@ Produce both folders first (scripts/metric_arms.sh does it after each run), with
 --profile full: cell-eval's default 'minimal' has no de_spearman_sig.
 
 The first arm is the reference: every other arm's row is followed by its difference from
-it, and the last column counts the columns it improves. --per-run adds each run's row
+it, and the last column counts the columns it improves. A reading (the part after ':')
+is compared with the first arm read the same way, so 'cx:1.2m' is set against
+'base:1.2m' and never against plain 'base', whose rescaled columns it does not share. --per-run adds each run's row
 under its arm; the seeds pair across arms. The scorer correction for the
 published rows (MSE x1.042, DS +0.0126) is left out: it cancels in a difference.
 """
@@ -150,11 +152,15 @@ def main() -> None:
     header = f"{'arm':{width}s} {'runs':>4s} " + " ".join(f"{c:>9s}" for c, _, _ in COLUMNS)
     print(header + "   better")
     print("-" * (len(header) + 9))
-    reference = means[arms[0][0]][0]
+    # The first arm under each reading (the part after ':') is that reading's reference.
+    first: dict[str, str] = {}
+    for name, *_ in arms:
+        first.setdefault(name.partition(":")[2], name)
     for name, *_ in arms:
         values, count, per_run = means[name]
         print(f"{name:{width}s} {count:4d} " + cells(values))
-        if name != arms[0][0]:
+        reference = means[first[name.partition(":")[2]]][0]
+        if name != first[name.partition(":")[2]]:
             better = sum(1 for c, _, high in COLUMNS
                          if np.isfinite(values[c]) and np.isfinite(reference[c])
                          and values[c] != reference[c] and (values[c] > reference[c]) == high)

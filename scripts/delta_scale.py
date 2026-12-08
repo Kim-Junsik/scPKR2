@@ -187,8 +187,9 @@ def compare_ensemble(family: str, singles: list[tuple[dict, float]],
 
 
 def our_runs(prefix: str, family: str, block: str, tag: str,
-             sources: str = "random") -> list[tuple[dict, float]]:
-    """(loaded export, the soft-gate DS mean cell-eval wrote) per seed."""
+             sources: str = "random", effect: float | None = None) -> list[tuple[dict, float]]:
+    """(loaded export, the soft-gate DS mean cell-eval wrote) per seed. effect reads the
+    export rescored under eval.effect_scale (run_celleval.py --effect-scale)."""
     if family in TEST:
         from test_queue import run_glob
         pattern = run_glob(family, prefix)
@@ -198,7 +199,7 @@ def our_runs(prefix: str, family: str, block: str, tag: str,
                   if os.path.exists(os.path.join(r, "checkpoint.pt")))
     if not runs:
         raise SystemExit(f"no runs {pattern}")
-    folder = celleval_dir("soft", None, True, 128, None, block, None, sources)
+    folder = celleval_dir("soft", None, True, 128, None, block, effect, sources)
     out = []
     for run in runs:
         d = load(os.path.join(run, folder, "pred.h5ad"), os.path.join(run, folder, "real.h5ad"))
