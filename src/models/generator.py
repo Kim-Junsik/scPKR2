@@ -3,9 +3,12 @@
     p    = [Phi(x); 1]                      the observables and one constant coordinate
     A_a  = U diag(c_a) V + P_a Q_a          one generator per perturbation, last row zero
                                             (c_a gains M z_a, the co-expression encoder,
-                                            under model.coexpression_k: coexpression.py)
+                                            under model.coexpression_k: coexpression.py;
+                                            M_d z_a, the drug's fingerprint, under
+                                            model.drug_encoder: drugs.py)
     B_S  = sum_{a in S} A_a                 simultaneous perturbations superpose
-                                            (w_a A_a under model.generator_dominance)
+                                            (w_a A_a under model.generator_dominance;
+                                            + U diag(e_S) V under model.drug_interaction)
     dp   = (exp(B_S) - I) p                 exact; one matrix exponential per condition
     u    = W_u dp,   v = v0 + W_v dp        log-gain and turn-on, read out per gene
                                             (u gains r_S, the gene-level transformer,
@@ -52,6 +55,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from .drugs import DrugInteraction
 from .modulation import assemble_output
 from .operator import KoopmanOperators
 
@@ -69,7 +73,7 @@ class GeneratorResponse(nn.Module):
                  dispersion: torch.Tensor | None = None,
                  ceiling: torch.Tensor | None = None,
                  graph_mask: torch.Tensor | None = None,
-                 knowledge=None, coexpression=None, context=None):
+                 knowledge=None, coexpression=None, context=None, drug=None):
         super().__init__()
         cfg = config["model"]
         self.n_genes = int(n_genes)
@@ -102,13 +106,13 @@ class GeneratorResponse(nn.Module):
         # own pairwise forms are never used.
         self.operators = KoopmanOperators(
             {"model": {**cfg, "composition": "sum"}}, n_perturbations, self.dim,
-            knowledge=knowledge, coexpression=coexpression)
+            knowledge=knowledge, coexpression=coexpression, drug=drug)
         # docs/DESIGN_ENCODER.md 1: the probability, per perturbation per training step,
         # that its private parameters are switched off. Without it they would always be
         # there to fit the data, and the knowledge path - all an unseen perturbation
         # has - would never be asked to stand alone.
         self.dropout = (float(cfg.get("perturbation_dropout", 0.0))
-                        if knowledge is not None or coexpression is not None else 0.0)
+                        if self.operators.has_knowledge else 0.0)
         # An explicit weight on the anticommutator, beyond what the exponential already
         # supplies. ZERO at the start, so this arm begins as the plain model and the
         # comparison is nested rather than between two initialisations.
@@ -150,6 +154,20 @@ class GeneratorResponse(nn.Module):
                 self.dominance_shared = nn.Parameter(torch.zeros(()))
             else:
                 self.register_buffer("dominance_shared", torch.zeros(()), persistent=False)
+
+        # model.drug_interaction (models/drugs.py): attention over a combination's drugs
+        # adds shared-mode coefficients to B_S, read from their fingerprints. Zero for a
+        # single and, with its output at zero, zero everywhere at the start.
+        self.interaction = None
+        if bool(cfg.get("drug_interaction", False)):
+            if drug is None:
+                raise ValueError("model.drug_interaction reads the drugs' fingerprint "
+                                 "embeddings and needs model.drug_encoder")
+            if self.dominance is not None:
+                raise ValueError("model.drug_interaction with model.generator_dominance "
+                                 "is not defined: both reshape a combination")
+            self.interaction = DrugInteraction(drug.dim, self.operators.shared_rank,
+                                               int(cfg.get("drug_interaction_dim", 32)))
 
         mask = torch.ones(self.dim, self.dim)
         if self.constant:
@@ -325,12 +343,25 @@ class GeneratorResponse(nn.Module):
         total = generators[0]
         for generator in generators[1:]:
             total = total + generator
+        if self.interaction is not None and len(ordered) > 1:
+            total = total + self.interaction_generator(ordered)
         if self.kappa is not None:
             for i in range(len(generators)):
                 for j in range(i + 1, len(generators)):
                     a, b = generators[i], generators[j]
                     total = total + self.kappa * (a @ b + b @ a)
         return total
+
+    def interaction_generator(self, perturbations: list[int]) -> torch.Tensor:
+        """U diag(e_S) V under the same masks as every generator, [D, D]: what
+        model.drug_interaction adds to B_S. Zero for fewer than two drugs."""
+        device, dtype = self.row_mask.device, self.row_mask.dtype
+        if self.interaction is None or len(perturbations) < 2:
+            return torch.zeros(self.dim, self.dim, device=device, dtype=dtype)
+        z = self.operators.drug.embed(sorted(perturbations))
+        e = self.interaction(z)
+        out = (self.operators.basis_u * e) @ self.operators.basis_v
+        return out * self.graph_mask * self.row_mask
 
     def composition_weights(self, perturbations: list[int]) -> torch.Tensor:
         """w_a(S) for the members of S in sorted order, [|S|]. All ones without the gate
@@ -444,6 +475,13 @@ class GeneratorResponse(nn.Module):
                 weights = self.composition_weights(perturbations)
             text += (f"  delta {float(self.dominance_shared):+.3f}  w "
                      + "/".join(f"{float(w):.2f}" for w in weights))
+        if self.interaction is not None:
+            with torch.no_grad():
+                extra = float(self.interaction_generator(perturbations).abs().max())
+            text += (f"  |B_x| {extra:.4f}"
+                     f"  |M_x| {float(self.interaction.out.weight.abs().max()):.4f}")
+        if self.operators.drug is not None:
+            text += f"  |M_d| {float(self.operators.drug_map.abs().max()):.4f}"
         if self.context is not None:
             with torch.no_grad():
                 shift = self.context_shift(perturbations)

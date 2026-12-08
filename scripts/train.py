@@ -210,6 +210,16 @@ def main() -> None:
         for key, value in model.context_summary.items():
             log(f"  {key:32s} {value}")
 
+    if getattr(model, "drug_summary", None):
+        log("\n=== the drug encoder (fingerprints, drugs.py) ===")
+        for key, value in model.drug_summary.items():
+            if isinstance(value, dict):
+                log(f"  {key}")
+                for drug, near in value.items():
+                    log(f"    {drug:20s} {near}")
+            else:
+                log(f"  {key:22s} {value}")
+
     log("\n=== the model ===")
     log(f"  {model.extra_repr()}")
     for key, value in model.learned_parameters().items():

@@ -21,6 +21,7 @@ from ..data import splits
 from ..data.knowledge import knowledge_matrix
 from ..models.coexpression import build_encoder
 from ..models.context import build_context
+from ..models.drugs import build_drug_encoder
 from ..models.graph import generator_mask
 from ..models.model import PathwayModulation
 from ..models.observables import Observables
@@ -161,6 +162,7 @@ def build_model(config: dict, data, stats, fold: dict, method: str, device: str)
     knowledge, knowledge_summary = None, None
     coexpression, coexpression_summary = None, None
     context, context_summary = None, None
+    drug, drug_summary = None, None
     if config["model"].get("response", "mlp") == "generator":
         knowledge, knowledge_summary = knowledge_matrix(config, data.perturbations)
         if int(config["model"].get("coexpression_k", 0)) > 0:
@@ -175,6 +177,9 @@ def build_model(config: dict, data, stats, fold: dict, method: str, device: str)
                     np.asarray(data.x[data.control_rows], dtype=np.float32)))
             context, context_summary = build_context(config, data, cells,
                                                      control_coordinates, device)
+        if str(config["model"].get("drug_encoder", "none")) != "none":
+            # Structure only: fixed bits per drug, no cells, so no leak surface.
+            drug, drug_summary = build_drug_encoder(config, list(data.perturbations))
     model = PathwayModulation(config, observables, data.n_perturbations,
                               detection, dispersion, ceiling, log_ratio,
                               graph_mask=graph_mask, graph_summary=graph_summary,
@@ -183,7 +188,8 @@ def build_model(config: dict, data, stats, fold: dict, method: str, device: str)
                               coexpression=coexpression,
                               coexpression_summary=coexpression_summary,
                               context=context,
-                              context_summary=context_summary).to(device)
+                              context_summary=context_summary,
+                              drug=drug, drug_summary=drug_summary).to(device)
     operators = getattr(model.modulation, "operators", None)
     if operators is not None and operators.has_knowledge:
         # Which perturbations training may see - the same train_conditions everything
@@ -194,7 +200,7 @@ def build_model(config: dict, data, stats, fold: dict, method: str, device: str)
                 if gene in data.pert_index:
                     seen[data.pert_index[gene]] = True
         operators.seen.copy_(seen.to(device))
-        for summary in (knowledge_summary, coexpression_summary):
+        for summary in (knowledge_summary, coexpression_summary, drug_summary):
             if summary is not None and summary.get("kind") != "none":
                 summary["seen"] = int(seen.sum())
     model.head.realisation = str(config["eval"].get("realisation", "gamma"))

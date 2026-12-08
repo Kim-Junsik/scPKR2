@@ -343,6 +343,16 @@ DEFAULTS: dict[str, Any] = {
         "context_heads": 4,
         "context_scope": "all",
         "context_init": "pca",
+        # src/models/drugs.py: a drug perturbation represented by its Morgan fingerprint
+        # (assets/drugs), z_a = MLP(f_a), c_a gaining M_d z_a with M_d at zero; and
+        # attention over a combination's drugs adding U diag(e_S) V to B_S, e_S at zero
+        # (zero for a single). "none" = off, as every run before; scDFM's fingerprint is
+        # morgan_r4_1024. Drugs only: a gene perturbation has no fingerprint and is refused.
+        "drug_encoder": "none",            # none | morgan_r4_1024 | ecfp4_2048
+        "drug_dim": 64,
+        "drug_hidden": 256,
+        "drug_interaction": False,
+        "drug_interaction_dim": 32,
         "generator_residual": False,
         "generator_residual_penalty": 0.0,  # lambda, chosen on the validation split (H0)
         "embed_dim": 64,

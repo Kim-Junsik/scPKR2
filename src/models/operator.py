@@ -60,7 +60,7 @@ class KoopmanOperators(nn.Module):
     """A_a for every perturbation, and B_S for a set of them."""
 
     def __init__(self, config: dict, n_perturbations: int, dim: int,
-                 knowledge=None, coexpression=None):
+                 knowledge=None, coexpression=None, drug=None):
         super().__init__()
         model_cfg = config["model"]
         shared = int(model_cfg["shared_rank"])
@@ -85,16 +85,21 @@ class KoopmanOperators(nn.Module):
         # itself, as before; with it the table is delta_a, starting at ZERO, so that
         # with E = 0 every perturbation begins at c_bar = 1 - the same starting point.
         # models/coexpression.py: a second encoder beside the knowledge one, c_a gaining
-        # M z_a with M at ZERO. Either encoder turns the table into delta_a.
-        encoded = knowledge is not None or coexpression is not None
+        # M z_a with M at ZERO. models/drugs.py: a third, the drug's fingerprint, c_a
+        # gaining M_d z_a with M_d at ZERO. Any encoder turns the table into delta_a.
+        encoded = knowledge is not None or coexpression is not None or drug is not None
         if encoded and not shared:
-            raise ValueError("a knowledge or co-expression encoder needs shared modes "
-                             "(shared_rank > 0): the coefficients it produces are "
+            raise ValueError("a knowledge, co-expression or drug encoder needs shared "
+                             "modes (shared_rank > 0): the coefficients it produces are "
                              "coefficients of those modes")
         if coexpression is not None and coexpression.n_perturbations != n_perturbations:
             raise ValueError(f"the co-expression encoder has {coexpression.n_perturbations} "
                              f"perturbations, the operators {n_perturbations}")
         self.coexpression = coexpression
+        if drug is not None and drug.n_perturbations != n_perturbations:
+            raise ValueError(f"the drug encoder has {drug.n_perturbations} drugs, the "
+                             f"operators {n_perturbations} perturbations")
+        self.drug = drug
         if knowledge is None:
             self.register_buffer("knowledge", None)
         else:
@@ -130,6 +135,8 @@ class KoopmanOperators(nn.Module):
                 if coexpression is not None:
                     self.coexpression_map = nn.Parameter(
                         torch.zeros(shared, coexpression.dim))
+                if drug is not None:
+                    self.drug_map = nn.Parameter(torch.zeros(shared, drug.dim))
         if private:
             self.private_u = nn.Parameter(
                 torch.randn(n_perturbations, dim, private) * scale)
@@ -150,9 +157,10 @@ class KoopmanOperators(nn.Module):
 
     @property
     def has_knowledge(self) -> bool:
-        """True with any perturbation encoder - knowledge, co-expression or both: an
-        unseen perturbation then has something to be predicted from."""
-        return self.knowledge is not None or self.coexpression is not None
+        """True with any perturbation encoder - knowledge, co-expression, drug structure
+        or several: an unseen perturbation then has something to be predicted from."""
+        return (self.knowledge is not None or self.coexpression is not None
+                or self.drug is not None)
 
     def matrix(self, pert: int, private: bool = True) -> torch.Tensor:
         """A_a as a dense [K, K].
@@ -181,6 +189,8 @@ class KoopmanOperators(nn.Module):
                 if self.coexpression is not None:
                     coefficient = (coefficient
                                    + self.coexpression_map @ self.coexpression(pert))
+                if self.drug is not None:
+                    coefficient = coefficient + self.drug_map @ self.drug(pert)
                 if private:
                     coefficient = coefficient + self.coefficient[pert]
             out = out + (self.basis_u * coefficient) @ self.basis_v

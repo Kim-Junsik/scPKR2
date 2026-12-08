@@ -60,7 +60,8 @@ class PathwayModulation(nn.Module):
                  graph_summary: dict | None = None,
                  knowledge=None, knowledge_summary: dict | None = None,
                  coexpression=None, coexpression_summary: dict | None = None,
-                 context=None, context_summary: dict | None = None):
+                 context=None, context_summary: dict | None = None,
+                 drug=None, drug_summary: dict | None = None):
         super().__init__()
         self.observables = observables
         self.n_genes = len(observables.gene_names)
@@ -90,12 +91,17 @@ class PathwayModulation(nn.Module):
         self.knowledge_summary = knowledge_summary
         self.coexpression_summary = coexpression_summary
         self.context_summary = context_summary
+        self.drug_summary = drug_summary
         if self.response == "generator":
             self.modulation = GeneratorResponse(
                 config, self.coordinate_dim, self.n_genes, n_perturbations,
                 detection=detection, dispersion=dispersion, ceiling=ceiling,
                 graph_mask=graph_mask, knowledge=knowledge, coexpression=coexpression,
-                context=context)
+                context=context, drug=drug)
+        elif (drug is not None or str(config["model"].get("drug_encoder", "none")) != "none"
+              or bool(config["model"].get("drug_interaction", False))):
+            raise ValueError("model.drug_encoder builds generators, and "
+                             f"model.response={self.response!r} has none")
         elif context is not None or int(config["model"].get("context_dim", 0)):
             raise ValueError("model.context_dim corrects the generators' readout, and "
                              f"model.response={self.response!r} has none")
