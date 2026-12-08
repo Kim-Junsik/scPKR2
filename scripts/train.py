@@ -205,6 +205,11 @@ def main() -> None:
             log(f"  {key:22s} {value:.4f}" if isinstance(value, float)
                 else f"  {key:22s} {value}")
 
+    if getattr(model, "context_summary", None):
+        log("\n=== the gene-level condition transformer (context.py) ===")
+        for key, value in model.context_summary.items():
+            log(f"  {key:32s} {value}")
+
     log("\n=== the model ===")
     log(f"  {model.extra_repr()}")
     for key, value in model.learned_parameters().items():

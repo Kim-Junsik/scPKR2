@@ -8,6 +8,8 @@
                                             (w_a A_a under model.generator_dominance)
     dp   = (exp(B_S) - I) p                 exact; one matrix exponential per condition
     u    = W_u dp,   v = v0 + W_v dp        log-gain and turn-on, read out per gene
+                                            (u gains r_S, the gene-level transformer,
+                                            under model.context_dim: context.py)
     mu   = x exp(u) + softplus(v)           the same output form as stage 1
 
 WHAT THIS REPLACES. Stage 1 produced u and v with an MLP over [Phi(x), sum_a e_a]. It
@@ -67,10 +69,24 @@ class GeneratorResponse(nn.Module):
                  dispersion: torch.Tensor | None = None,
                  ceiling: torch.Tensor | None = None,
                  graph_mask: torch.Tensor | None = None,
-                 knowledge=None, coexpression=None):
+                 knowledge=None, coexpression=None, context=None):
         super().__init__()
         cfg = config["model"]
         self.n_genes = int(n_genes)
+        # model.context_dim: a per-gene correction to u read off the condition's whole
+        # predicted response (models/context.py). None = every run before it.
+        if context is not None:
+            if context.n_genes != self.n_genes:
+                raise ValueError(f"the context module has {context.n_genes} genes, the "
+                                 f"readout {self.n_genes}")
+            if context.n_perturbations != int(n_perturbations):
+                raise ValueError(f"the context module maps {context.n_perturbations} "
+                                 f"perturbations, the model has {n_perturbations}")
+            if context.reference.shape[0] != int(observable_dim):
+                raise ValueError(f"the context module's reference has "
+                                 f"{context.reference.shape[0]} coordinates, the "
+                                 f"generators act on {observable_dim}")
+        self.context = context
         self.observable_dim = int(observable_dim)
         self.log_factor_max = float(cfg["log_factor_max"])
         self.bound_mean = bool(cfg.get("bound_mean", False))
@@ -333,13 +349,16 @@ class GeneratorResponse(nn.Module):
         p = self.augment(phi)
         if not perturbations:
             return torch.zeros_like(p)
-        generator = self.compose(perturbations)
+        return p @ self.propagator(self.compose(perturbations)).T
+
+    def propagator(self, generator: torch.Tensor) -> torch.Tensor:
+        """exp(B) - I, [D, D]: what dp = (exp(B) - I) p applies."""
         if self.linear:
             # First order only: the model with the exponential's higher terms removed,
             # which is what the interaction claim is measured against.
-            return p @ generator.T
-        identity = torch.eye(self.dim, device=p.device, dtype=p.dtype)
-        return p @ (torch.matrix_exp(generator) - identity).T
+            return generator
+        identity = torch.eye(self.dim, device=generator.device, dtype=generator.dtype)
+        return torch.matrix_exp(generator) - identity
 
     def velocity(self, phi: torch.Tensor, perturbations: list[int]) -> torch.Tensor:
         """B_S p restricted to the observables, [B, K]: the field flow matching fits."""
@@ -354,10 +373,36 @@ class GeneratorResponse(nn.Module):
 
     def forward(self, x: torch.Tensor, phi: torch.Tensor,
                 perturbations: list[int]) -> dict[str, torch.Tensor]:
-        dp = self.displacement(phi, perturbations)
+        if self.context is None or not self.context.active(perturbations):
+            dp = self.displacement(phi, perturbations)
+            u = self.to_u(dp)
+        else:
+            # ONE composition for the cells and the reference point, so both see the
+            # same generator - perturbation dropout draws once per compose().
+            move = self.propagator(self.compose(perturbations))
+            dp = self.augment(phi) @ move.T
+            u = self.to_u(dp) + self._context_shift(move, perturbations)
         return assemble_output(
-            x, self.to_u(dp), self.turn_on + self.to_v(dp), self.to_q(dp),
+            x, u, self.turn_on + self.to_v(dp), self.to_q(dp),
             self.ceiling, self.bound_mean, self.log_scale, self.log_factor_max)
+
+    def _context_shift(self, move: torch.Tensor, perturbations: list[int]) -> torch.Tensor:
+        """r_S, [G], from the propagator exp(B_S) - I already formed."""
+        reference = self.augment(self.context.reference.to(move.dtype).unsqueeze(0))
+        dp_bar = reference @ move.T
+        u_bar = self.to_u(dp_bar)[0]
+        softplus = torch.nn.functional.softplus
+        s_bar = (softplus(self.turn_on + self.to_v(dp_bar)) - softplus(self.turn_on))[0]
+        return self.context(u_bar, s_bar, perturbations)
+
+    def context_shift(self, perturbations: list[int]) -> torch.Tensor:
+        """r_S, [G]: the transformer's correction for S. Zero without the module, for
+        the control, and for a single under scope=combinations."""
+        if self.context is None or not self.context.active(perturbations):
+            return torch.zeros(self.n_genes, device=self.row_mask.device,
+                               dtype=self.row_mask.dtype)
+        return self._context_shift(self.propagator(self.compose(perturbations)),
+                                   perturbations)
 
     # ------------------------------------------------------------ bookkeeping
 
@@ -399,4 +444,9 @@ class GeneratorResponse(nn.Module):
                 weights = self.composition_weights(perturbations)
             text += (f"  delta {float(self.dominance_shared):+.3f}  w "
                      + "/".join(f"{float(w):.2f}" for w in weights))
+        if self.context is not None:
+            with torch.no_grad():
+                shift = self.context_shift(perturbations)
+            text += (f"  |r| {float(shift.abs().max()):.4f}"
+                     f"  |w_r| {float(self.context.out.weight.abs().max()):.4f}")
         return text

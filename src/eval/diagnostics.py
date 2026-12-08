@@ -20,6 +20,7 @@ from ..data.dataset import PerturbationData
 from ..data import splits
 from ..data.knowledge import knowledge_matrix
 from ..models.coexpression import build_encoder
+from ..models.context import build_context
 from ..models.graph import generator_mask
 from ..models.model import PathwayModulation
 from ..models.observables import Observables
@@ -159,19 +160,30 @@ def build_model(config: dict, data, stats, fold: dict, method: str, device: str)
             graph_mask, graph_summary = None, {"kind": "none"}
     knowledge, knowledge_summary = None, None
     coexpression, coexpression_summary = None, None
+    context, context_summary = None, None
     if config["model"].get("response", "mlp") == "generator":
         knowledge, knowledge_summary = knowledge_matrix(config, data.perturbations)
         if int(config["model"].get("coexpression_k", 0)) > 0:
             # The same cells as Phi's standardisation: `rows`, so the same leak surface.
             coexpression, coexpression_summary = build_encoder(
                 config, data, rows, cells, train_conditions, device)
+        if int(config["model"].get("context_dim", 0)) > 0:
+            # p_bar from the control cells, which are all inside `rows`; the gene
+            # embeddings from `rows` itself. Same leak surface as everything above.
+            with torch.no_grad():
+                control_coordinates = observables(torch.as_tensor(
+                    np.asarray(data.x[data.control_rows], dtype=np.float32)))
+            context, context_summary = build_context(config, data, cells,
+                                                     control_coordinates, device)
     model = PathwayModulation(config, observables, data.n_perturbations,
                               detection, dispersion, ceiling, log_ratio,
                               graph_mask=graph_mask, graph_summary=graph_summary,
                               knowledge=knowledge,
                               knowledge_summary=knowledge_summary,
                               coexpression=coexpression,
-                              coexpression_summary=coexpression_summary).to(device)
+                              coexpression_summary=coexpression_summary,
+                              context=context,
+                              context_summary=context_summary).to(device)
     operators = getattr(model.modulation, "operators", None)
     if operators is not None and operators.has_knowledge:
         # Which perturbations training may see - the same train_conditions everything

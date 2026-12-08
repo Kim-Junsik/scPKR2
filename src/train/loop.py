@@ -158,6 +158,7 @@ class MetricTargets:
         self.control = torch.as_tensor(stats.control, dtype=torch.float32,
                                        device=device)
         effects = self.targets - self.control
+        self.raw_effects = effects
         centred = effects - effects.mean(dim=1, keepdim=True)
         self.effects = centred
         self.scale = float(centred.square().sum(dim=1).mean())
@@ -185,6 +186,22 @@ class MetricTargets:
         target = self.effects[self.row[condition]]
         cosine = (delta * target).sum() / (delta.norm() * target.norm()).clamp_min(1e-12)
         return 1.0 - cosine
+
+    def size(self, mu_hat: torch.Tensor, condition: str) -> torch.Tensor:
+        """(log ||mu_hat - m_ctrl|| - log ||m_S - m_ctrl||)^2, the perturbed genes left
+        out (a CRISPRa target moves by several log units and would be the whole norm).
+
+        Only the size of the effect, never its direction: zero for any prediction of the
+        right norm. The squared error the gene term charges is smallest, when the
+        direction is uncertain, for an effect SHORTER than the real one, so on its own it
+        compresses; this term charges a factor of two too small what it charges a factor
+        of two too large.
+        """
+        keep, row = self.keep[condition], self.row[condition]
+        predicted = (mu_hat - self.control)[keep].norm()
+        real = self.raw_effects[row][keep].norm()
+        floor = 1e-6 * max(self.scale, 1e-12) ** 0.5
+        return (torch.log(predicted + floor) - torch.log(real + floor)).square()
 
     def discrim(self, mu_hat: torch.Tensor, condition: str) -> torch.Tensor:
         """Soft rank of the true condition among the training conditions, 0 = best."""
@@ -228,13 +245,15 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
             "at weight 10. It has to earn this on the validation folds.")
     pearson_weight = float(train_cfg.get("pearson_weight", 0.0))
     discrim_weight = float(train_cfg.get("discrim_weight", 0.0))
+    size_weight = float(train_cfg.get("size_weight", 0.0))
     metric = None
-    if pearson_weight > 0 or discrim_weight > 0:
+    if pearson_weight > 0 or discrim_weight > 0 or size_weight > 0:
         if len(means) < 2 and discrim_weight > 0:
             raise SystemExit("discrim_weight needs at least two training conditions")
         metric = MetricTargets(data, stats, means, float(train_cfg.get("discrim_tau", 0.1)),
                                device)
-        log(f"  metric terms: pearson {pearson_weight:g}, discrim {discrim_weight:g} "
+        log(f"  metric terms: pearson {pearson_weight:g}, discrim {discrim_weight:g}, "
+            f"size {size_weight:g} "
             f"(x mean squared effect {metric.scale:.4f}; discrim width {metric.width:.5f} "
             f"over {len(metric.names)} training conditions)")
 
@@ -288,7 +307,7 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
         if train_cfg["max_steps_per_epoch"]:
             order = order[:int(train_cfg["max_steps_per_epoch"])]
         totals = {k: [] for k in ("loss", "fm", "endpoint", "gene", "head", "mmd",
-                                  "residual", "pearson", "discrim", "shrink",
+                                  "residual", "pearson", "discrim", "size", "shrink",
                                   "virtual")}
         # Once per epoch: the average moves slowly, and it is held fixed (detached) anyway.
         centre = (model.modulation.mean_generator(shrink_members)
@@ -381,6 +400,10 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
                     discrim = metric.discrim(mu_hat, condition)
                     loss = loss + discrim_weight * metric.scale * discrim
                     totals["discrim"].append(float(discrim))
+                if size_weight > 0:
+                    size = metric.size(mu_hat, condition)
+                    loss = loss + size_weight * metric.scale * size
+                    totals["size"].append(float(size))
 
             # The model is per cell (no batch statistics), so the prediction for the
             # paired control cells is a row selection of the one already made.
@@ -452,7 +475,7 @@ def train(model, data, stats, train_conditions: list[str], config: dict,
         if (epoch + 1) % max(1, int(train_cfg["epochs"]) // 40) == 0 or epoch == 0:
             extra = "".join(f"  {k} {parts[k]:.5f}" for k in
                             ("fm", "endpoint", "gene", "head", "mmd", "residual",
-                             "pearson", "discrim", "shrink", "virtual")
+                             "pearson", "discrim", "size", "shrink", "virtual")
                             if k in parts)
             log(f"  epoch {epoch + 1:4d}/{train_cfg['epochs']}  "
                 f"loss {parts.get('loss', float('nan')):.5f}{extra}  "

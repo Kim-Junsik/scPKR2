@@ -332,6 +332,17 @@ DEFAULTS: dict[str, Any] = {
         "coexpression_dim": 64,
         "coexpression_layers": 1,          # 1 = the neighbours' embeddings, summed
         "coexpression_centre": "none",     # none | condition (within-population r)
+        # src/models/context.py: a transformer over the genes reads what the generator
+        # predicts for each gene of the average control cell, with the perturbed genes
+        # marked, and adds a per-gene correction r_S to the log-gain u. The readout is
+        # zero at the start, so the model starts as the model without it. 0 = off, as
+        # every run before. scope: all | combinations (a single is never corrected).
+        # init: pca (gene embeddings from the training cells' co-expression axes) | random.
+        "context_dim": 0,
+        "context_layers": 2,
+        "context_heads": 4,
+        "context_scope": "all",
+        "context_init": "pca",
         "generator_residual": False,
         "generator_residual_penalty": 0.0,  # lambda, chosen on the validation split (H0)
         "embed_dim": 64,
@@ -652,6 +663,11 @@ DEFAULTS: dict[str, Any] = {
         #          ones it could be mistaken for, which is what compression fails.
         "discrim_weight": 0.0,
         "discrim_tau": 0.1,
+        # size: (log ||mu_hat - m_ctrl|| - log ||m_S - m_ctrl||)^2, the condition's own
+        #       genes left out. The effect's size alone, symmetric in the log, against
+        #       the compression the squared error settles into when the direction is
+        #       uncertain (predicted effects shorter than the real ones). 0 = off.
+        "size_weight": 0.0,
         # shrink: sum_a ||A_a - A_bar||_F^2 over the training perturbations, each charged
         #         once per epoch (models/generator.py, shrink_penalty). A ridge prior on
         #         how far a perturbation's generator sits from the average one. Where the
